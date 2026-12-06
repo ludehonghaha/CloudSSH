@@ -1,7 +1,7 @@
-import type { Env, UserInfo } from '../types';
+import type { Env, PasswordAuthParams, UserInfo } from '../types';
 
 /**
- * GitHub OAuth 流程处理 + Session 中间件
+ * GitHub OAuth 流程处理 + Session 中间件 + 单管理员密码认证
  */
 
 // ==================== Cookie 工具 ====================
@@ -46,6 +46,241 @@ function getUserDBStub(env: Env, githubId: string | number): DurableObjectStub {
   return env.USER_DB.get(id);
 }
 
+// ==================== 单管理员密码认证 ====================
+
+/**
+ * 本地管理员哨兵路由键。GitHub 用户 ID 恒为正整数，-1 无碰撞；
+ * 全系统（会话/一次性令牌/分享 owner_github_id/AI 配置）都用它定位
+ * 本地管理员的专属 UserDBDO 实例（idFromName('-1')）。
+ */
+const LOCAL_ADMIN_GITHUB_ID = -1;
+export { LOCAL_ADMIN_GITHUB_ID };
+const LOCAL_ADMIN_ROUTE_KEY = String(LOCAL_ADMIN_GITHUB_ID);
+
+/** Cloudflare Access 模式下的哨兵用户 ID，避免与 GitHub 正整数或本地管理员 (-1) 碰撞 */
+export const CF_ACCESS_USER_GITHUB_ID = -2;
+
+/** 会话令牌内嵌的密码代际指纹长度（sha256 前 8 hex）；换 ADMIN_PASSWORD_HASH 即吊销全部旧会话 */
+const ADMIN_HASH_FINGERPRINT_LEN = 8;
+
+export type AuthMode = 'password' | 'cf_access' | 'github' | 'anonymous';
+
+/** Browser account identity is distinct from native Access admission. Never trust HTTP headers. */
+const accessIdentities = new WeakMap<Request, string | null>();
+const accessAdmissions = new WeakSet<Request>();
+/** Even a failed lookup must not fall back to a less restrictive application flow. */
+export function hasNativeAccessContext(request: Request): boolean {
+  return accessIdentities.has(request);
+}
+
+/** Native ctx.access is set by the runtime only after Access authenticates this invocation. */
+export function hasVerifiedAccessContext(request: Request): boolean {
+  return accessAdmissions.has(request);
+}
+
+export async function initializeAccessIdentity(
+  request: Request,
+  ctx?: Pick<ExecutionContext, 'access'>
+): Promise<void> {
+  accessIdentities.delete(request);
+  accessAdmissions.delete(request);
+  if (!ctx?.access) return;
+  // Keep Access mode even on malformed context/identity lookup failure: no GitHub fallback.
+  accessIdentities.set(request, null);
+  const aud = ctx.access.aud;
+  if (typeof aud !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(aud)) return;
+  accessAdmissions.add(request);
+  // Only exact machine endpoints use native admission plus their own capability instead of user profile data.
+  const path = new URL(request.url).pathname;
+  if (path === '/mcp' || /^\/api\/rdp\/device\/(register|challenge|standby|attach)$/.test(path)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const identity = await Promise.race([
+      ctx.access.getIdentity(),
+      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 4000); }),
+    ]);
+    const email = identity?.email;
+    if (typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email.trim())) {
+      accessIdentities.set(request, email.trim().toLowerCase());
+    }
+  } catch {
+    // Access verification must fail closed; do not log identity/JWT material.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export function getCFAccessEmail(request: Request): string | null {
+  return accessIdentities.get(request) ?? null;
+}
+
+/**
+ * 生成基于邮箱的确定性 UserDBDO 路由键。
+ * 格式为 `cf-` 加 SHA-256 前 128 位。邮箱是 ASCII，旧的 FNV 高半段只随长度变化，
+ * 32 位碰撞会把两个 Access 用户送进同一个库。
+ */
+export async function getAccessUserRouteKey(email: string): Promise<string> {
+  const clean = email.toLowerCase().trim();
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clean));
+  const hex = [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+  // 路由键不含冒号，连接令牌仍是 `routeKey:secret`。不用邮箱前缀，避免把身份写进 DO 名称。
+  return `cf-${hex}`;
+}
+
+const ACCESS_USER_ROUTE_KEY_RE = /^cf-[0-9a-f]{32}$/;
+
+/** Access 用户的库不在哨兵 github_id=-2 上，而在按邮箱算出的路由键上。 */
+export async function userDbRouteKey(user: UserInfo): Promise<string> {
+  if (user.github_id === CF_ACCESS_USER_GITHUB_ID) {
+    const email = user.email?.trim() ?? '';
+    if (!email.includes('@')) {
+      throw new Error('Cloudflare Access user is missing a verified email');
+    }
+    return getAccessUserRouteKey(email);
+  }
+  return String(user.github_id);
+}
+
+export function isAccessUserRouteKey(value: string): boolean {
+  return ACCESS_USER_ROUTE_KEY_RE.test(value);
+}
+
+/**
+ * 一次性连接令牌是 `routeKey:secret`。Access 路由键是 `cf-` 加 32 位十六进制，
+ * 不含冒号，因此只取第一段。旧的 `cf:<prefix>-<fnv>` 键已废弃。
+ */
+export function connectTokenRouteKey(token: string): string | null {
+  if (token.startsWith('cf:')) return null;
+  const parts = token.split(':');
+  if (parts.length !== 2 || !parts[1]) return null;
+  const routeKey = parts[0];
+  return isAccessUserRouteKey(routeKey) || routeKey === '-1' || /^[1-9]\d*$/.test(routeKey)
+    ? routeKey : null;
+}
+
+export function isConnectTokenRouteAllowed(mode: AuthMode, routeKey: string): boolean {
+  if (mode === 'password') return routeKey === LOCAL_ADMIN_ROUTE_KEY;
+  if (mode === 'cf_access') return isAccessUserRouteKey(routeKey);
+  return /^[1-9]\d*$/.test(routeKey);
+}
+
+/**
+ * 认证模式解析（优先级）：
+ * - ADMIN_PASSWORD_HASH 非空 → 密码模式（GitHub 配置原地保留但路由禁用）
+ * - request 具有 ctx.access 认证上下文，或 env.CF_ACCESS === 'true' → CF Access 模式
+ * - 仅 GitHub ID+SECRET → GitHub 模式
+ * - 都无 → 匿名模式
+ * 哈希非空但格式损坏时仍返回 'password'：登录 fail closed，绝不静默回退。
+ */
+export function resolveAuthMode(env: Env, request?: Request): AuthMode {
+  const hash = env.ADMIN_PASSWORD_HASH;
+  if (hash !== undefined && hash.trim() !== '') return 'password';
+  if ((request && accessIdentities.has(request)) || env.CF_ACCESS === 'true') {
+    return 'cf_access';
+  }
+  if (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) return 'github';
+  return 'anonymous';
+}
+
+export interface ParsedAdminHash {
+  iterations: number;
+  salt: Uint8Array;
+  /** 32 字节：SHA-256(PBKDF2(password, salt, iterations))，与浏览器预拉伸后的密钥比对 */
+  verifier: Uint8Array;
+}
+
+/**
+ * 解析 ADMIN_PASSWORD_HASH（pbkdf2$sha256$<iterations>$<salt-b64url>$<verifier-b64url>）。
+ * 返回 null = 未配置；'invalid' = 非空但格式损坏（fail closed 依据）；解析成功返回结构。
+ */
+export function parseAdminPasswordHash(raw: string | undefined): ParsedAdminHash | 'invalid' | null {
+  if (raw === undefined || raw.trim() === '') return null;
+  const match = /^pbkdf2\$sha256\$(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)$/.exec(raw.trim());
+  if (!match) return 'invalid';
+
+  const iterations = Number(match[1]);
+  if (!Number.isSafeInteger(iterations) || iterations < 1000 || iterations > 10_000_000) {
+    return 'invalid';
+  }
+  const salt = b64urlToBytes(match[2]);
+  const verifier = b64urlToBytes(match[3]);
+  if (!salt || salt.length < 8 || salt.length > 64) return 'invalid';
+  if (!verifier || verifier.length !== 32) return 'invalid';
+  return { iterations, salt, verifier };
+}
+
+/** 当前密码代际指纹（哈希串 SHA-256 前 8 hex）；未配置返回 null */
+async function adminHashFingerprint(env: Env): Promise<string | null> {
+  const raw = env.ADMIN_PASSWORD_HASH;
+  if (!raw || raw.trim() === '') return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw.trim()));
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return hex.slice(0, ADMIN_HASH_FINGERPRINT_LEN);
+}
+
+/** /api/config 下发的浏览器预拉伸公开参数（盐非机密）；哈希无效/未配置返回 null */
+export function getPasswordAuthParams(env: Env): PasswordAuthParams | null {
+  const parsed = parseAdminPasswordHash(env.ADMIN_PASSWORD_HASH);
+  if (parsed === null || parsed === 'invalid') return null;
+  return { kdf: 'pbkdf2-sha256', iterations: parsed.iterations, salt: bytesToB64url(parsed.salt) };
+}
+
+function b64urlToBytes(input: string): Uint8Array | null {
+  try {
+    const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    // 非法填充/字符：返回 null 由调用方按 fail-closed 处理，绝不让 atob 异常穿透
+    return null;
+  }
+}
+
+function bytesToB64url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function randomHex(byteCount: number): string {
+  const buf = new Uint8Array(byteCount);
+  crypto.getRandomValues(buf);
+  return Array.from(buf)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** 恒时字节比较（等长哈希比对；避免依赖 Workers 专属的 timingSafeEqual，可在 Node 测试环境运行） */
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/** Turnstile 人机验证（index.ts 的 /api/verify 与本文件登录共用） */
+export async function verifyTurnstile(token: string, secret: string, ip: string): Promise<boolean> {
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `secret=${secret}&response=${token}&remoteip=${ip}`,
+    });
+    const result = await response.json<{ success: boolean }>();
+    return result.success === true;
+  } catch {
+    return false;
+  }
+}
+
 interface GitHubAccessPolicy {
   restricted: boolean;
   valid: boolean;
@@ -80,18 +315,25 @@ function getGitHubAccessPolicy(env: Env): GitHubAccessPolicy {
   return { restricted: true, valid: true, allowedIds };
 }
 
-export function isGitHubUserAllowed(env: Env, githubId: string | number): boolean {
+function isGitHubUserAllowed(env: Env, githubId: string | number): boolean {
   const policy = getGitHubAccessPolicy(env);
   if (!policy.valid) return false;
   return !policy.restricted || policy.allowedIds.has(String(githubId));
+}
+
+/** 本地管理员与 Cloudflare Access 哨兵不是 GitHub 账号，不参与 GitHub 白名单。 */
+export function isSshIdentityAllowed(env: Env, githubId: string | number | null | undefined): boolean {
+  const id = String(githubId ?? '');
+  if (id === String(LOCAL_ADMIN_GITHUB_ID) || id === String(CF_ACCESS_USER_GITHUB_ID)) return true;
+  return isGitHubUserAllowed(env, id);
 }
 
 /**
  * 未配置、空字符串或 "false" 保持匿名模式；其他非空值均按开启处理
  *（fail closed），防止运维拼写错误意外重新开放匿名 SSH。
  */
-export function isGitHubAuthRequired(env: Env): boolean {
-  const raw = env.REQUIRE_GITHUB_AUTH;
+export function isAuthRequired(env: Env): boolean {
+  const raw = env.REQUIRE_AUTH;
   if (raw === undefined || raw.trim() === '') return false;
   return raw.trim().toLowerCase() !== 'false';
 }
@@ -112,17 +354,56 @@ function oauthFailure(message: string, status: number): Response {
 // ==================== Session 中间件 ====================
 
 /**
- * 验证请求中的 session cookie，返回用户信息或 null
+ * 验证请求中的 session cookie，返回用户信息或 null。
+ *
+ * 认证模式门（双向）：
+ * - 密码模式：仅本地管理员会话合法，且令牌内嵌的密码代际指纹必须与当前
+ *   ADMIN_PASSWORD_HASH 一致（换哈希 → 旧会话即刻失效）；GitHub 会话一律拒绝。
+ * - GitHub/匿名模式：拒绝哨兵（本地管理员）会话，防止移除哈希后旧管理员
+ *   cookie 仍可认证。
  */
 export async function getAuthenticatedUser(request: Request, env: Env): Promise<UserInfo | null> {
+  const mode = resolveAuthMode(env, request);
+
+  // 1. CF Access 自动感知与免密鉴权
+  if (mode === 'cf_access') {
+    const email = getCFAccessEmail(request);
+    if (!email) return null;
+    const routeKey = await getAccessUserRouteKey(email);
+    const stub = getUserDBStub(env, routeKey);
+    const res = await stub.fetch(
+      new Request('http://internal/internal/access-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+    );
+    if (!res.ok) return null;
+    const user = await res.json<UserInfo>();
+    return {
+      ...user,
+      email,
+    };
+  }
+
   const cookies = parseCookies(request);
   const sessionToken = cookies.session;
   if (!sessionToken) return null;
 
-  const [githubId] = sessionToken.split(':');
-  if (!githubId) return null;
+  const [routeKey] = sessionToken.split(':');
+  if (!routeKey) return null;
 
-  const stub = getUserDBStub(env, githubId);
+  if (mode === 'password') {
+    if (routeKey !== LOCAL_ADMIN_ROUTE_KEY) return null;
+    const parts = sessionToken.split(':');
+    if (parts.length !== 3) return null;
+    const fingerprint = await adminHashFingerprint(env);
+    if (!fingerprint || parts[1] !== fingerprint) return null;
+  } else if (routeKey === LOCAL_ADMIN_ROUTE_KEY) {
+    return null;
+  }
+
+  const stub = getUserDBStub(env, routeKey);
   const res = await stub.fetch(
     new Request('http://internal/internal/session/verify', {
       method: 'POST',
@@ -133,6 +414,10 @@ export async function getAuthenticatedUser(request: Request, env: Env): Promise<
 
   if (!res.ok) return null;
   const user = await res.json<UserInfo>();
+  // 本地管理员与 CF Access 用户不适用 GitHub 白名单（该名单仅约束 GitHub 账号）
+  if (user.github_id === LOCAL_ADMIN_GITHUB_ID || user.github_id === CF_ACCESS_USER_GITHUB_ID) {
+    return user;
+  }
   return isGitHubUserAllowed(env, user.github_id) ? user : null;
 }
 
@@ -142,6 +427,13 @@ export async function getAuthenticatedUser(request: Request, env: Env): Promise<
  * GET /api/auth/github → 重定向到 GitHub 授权页
  */
 export async function handleGitHubAuth(request: Request, env: Env): Promise<Response> {
+  const mode = resolveAuthMode(env, request);
+  if (mode === 'password' || mode === 'cf_access') {
+    return Response.json(
+      { error: 'GitHub login is disabled under the current authentication mode' },
+      { status: 501 }
+    );
+  }
   if (!env.GITHUB_CLIENT_ID) {
     return Response.json({ error: 'GitHub OAuth not configured' }, { status: 501 });
   }
@@ -185,6 +477,14 @@ export async function handleGitHubAuth(request: Request, env: Env): Promise<Resp
  * 验证 state → 用 code 换 token → 获取用户信息 → 创建 session → Set-Cookie → 302
  */
 export async function handleGitHubCallback(request: Request, env: Env): Promise<Response> {
+  // Block legacy OAuth callbacks in both password and Access modes before any provider request.
+  const mode = resolveAuthMode(env, request);
+  if (mode === 'password' || mode === 'cf_access') {
+    return Response.json(
+      { error: 'GitHub login is disabled under the current authentication mode' },
+      { status: 501 }
+    );
+  }
   if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
     return Response.json({ error: 'GitHub OAuth not configured' }, { status: 501 });
   }
@@ -319,6 +619,22 @@ export async function handleGitHubCallback(request: Request, env: Env): Promise<
  * POST /api/auth/logout → 登出
  */
 export async function handleLogout(request: Request, env: Env): Promise<Response> {
+  if (resolveAuthMode(env, request) === 'cf_access') {
+    return new Response(
+      JSON.stringify({
+        success: true,
+        authMode: 'cf_access',
+        logoutUrl: '/cdn-cgi/access/logout',
+      }),
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': 'session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+        },
+      }
+    );
+  }
+
   const cookies = parseCookies(request);
   const sessionToken = cookies.session;
 
@@ -354,4 +670,143 @@ export async function handleGetMe(request: Request, env: Env): Promise<Response>
     return Response.json({ error: 'Not authenticated' }, { status: 401 });
   }
   return Response.json(user);
+}
+
+// ==================== 单管理员密码登录 ====================
+
+/**
+ * POST /api/auth/password/login → 单管理员密码登录。
+ *
+ * 浏览器先按 /api/config 下发的公开参数（盐/迭代数）在本地完成 PBKDF2 预拉伸
+ * （server relief，规避 Free 套餐 10ms CPU 上限），提交 32 字节拉伸密钥；
+ * 本端仅做一次 SHA-256 + 恒时比对。防线：同源 Origin 校验 → Turnstile（已配置
+ * 时）→ 哨兵 DO 持久化节流（跨 isolate，指数退避封顶 15 分钟）→ 恒时比对。
+ */
+export async function handlePasswordLogin(request: Request, env: Env): Promise<Response> {
+  const parsedHash = parseAdminPasswordHash(env.ADMIN_PASSWORD_HASH);
+  if (parsedHash === null) {
+    return Response.json({ error: 'Password auth not enabled' }, { status: 501 });
+  }
+  if (parsedHash === 'invalid') {
+    // 坏哈希 fail closed：绝不静默回退到 GitHub/匿名模式
+    console.error('[Auth] ADMIN_PASSWORD_HASH is non-empty but malformed; login fails closed');
+    return Response.json({ error: 'Admin password hash is invalid' }, { status: 500 });
+  }
+
+  // 同源 Origin 校验（登录会种会话 cookie，防跨站登录 CSRF；与 WS origin 边界同哲学）
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return Response.json({ error: 'Invalid request URL' }, { status: 400 });
+  }
+  const origin = request.headers.get('Origin');
+  if (!origin || origin !== `${url.protocol}//${url.host}`) {
+    return Response.json({ error: 'Forbidden origin' }, { status: 403 });
+  }
+
+  let body: { key?: unknown; turnstileToken?: unknown };
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+  // 32 字节 base64url = 43 字符；容忍少量余量防填充差异
+  const key = typeof body.key === 'string' ? body.key : '';
+  if (!/^[A-Za-z0-9_-]{43,64}$/.test(key)) {
+    return Response.json({ error: 'Invalid key format' }, { status: 400 });
+  }
+
+  const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const stub = getUserDBStub(env, LOCAL_ADMIN_GITHUB_ID);
+
+  // Turnstile（已配置则必验；公网部署建议开启以阻断自动化爆破）
+  if (env.TURNSTILE_SECRET) {
+    const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken : '';
+    if (!turnstileToken) {
+      return Response.json({ error: 'Turnstile verification required' }, { status: 403 });
+    }
+    const valid = await verifyTurnstile(turnstileToken, env.TURNSTILE_SECRET, clientIP);
+    if (!valid) {
+      console.warn(`[Auth] password_login result=denied reason=turnstile ip=${clientIP}`);
+      return Response.json({ error: 'Turnstile verification failed' }, { status: 403 });
+    }
+  }
+
+  // 验证只需一次 SHA-256；预拉伸仍完全在浏览器执行，保持恒时比对。
+  const keyBytes = b64urlToBytes(key);
+  if (!keyBytes || keyBytes.length !== 32) {
+    return Response.json({ error: 'Invalid key format' }, { status: 400 });
+  }
+  const keyDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', keyBytes));
+  const valid = timingSafeEqualBytes(keyDigest, parsedHash.verifier);
+
+  // 在同一次 DO 操作里检查锁定并记录结果，避免并发请求一起穿过 check。
+  const throttleRes = await stub.fetch(
+    new Request('http://internal/internal/login-throttle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'attempt', valid }),
+    })
+  );
+  if (!throttleRes.ok) {
+    return Response.json({ error: 'Internal error' }, { status: 500 });
+  }
+  const throttle = await throttleRes.json<{ allowed: boolean; retryAfterSec: number }>();
+  if (typeof throttle.allowed !== 'boolean') {
+    return Response.json({ error: 'Internal error' }, { status: 500 });
+  }
+  if (!throttle.allowed) {
+    console.warn(`[Auth] password_login result=denied reason=lockout ip=${clientIP}`);
+    return Response.json(
+      { error: 'Too many failed attempts', retryAfterSec: throttle.retryAfterSec },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(throttle.retryAfterSec) },
+      }
+    );
+  }
+  if (!valid) {
+    console.warn(`[Auth] password_login result=denied reason=bad_key ip=${clientIP}`);
+    return Response.json({ error: 'Invalid password' }, { status: 401 });
+  }
+
+  // 登录成功：节流已重置 → upsert 本地管理员 → 创建会话
+
+  const userRes = await stub.fetch(
+    new Request('http://internal/internal/local-admin-user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+  );
+  if (!userRes.ok) {
+    return Response.json({ error: 'Failed to provision admin account' }, { status: 500 });
+  }
+  const user = await userRes.json<UserInfo>();
+
+  // 会话令牌内嵌密码代际指纹：-1:<fp8>:<randomHex>；换 ADMIN_PASSWORD_HASH 即全灭旧会话
+  const fingerprint = await adminHashFingerprint(env);
+  if (!fingerprint) {
+    return Response.json({ error: 'Internal error' }, { status: 500 });
+  }
+  const token = `${LOCAL_ADMIN_GITHUB_ID}:${fingerprint}:${randomHex(32)}`;
+  const sessionRes = await stub.fetch(
+    new Request('http://internal/internal/session/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: user.id, token }),
+    })
+  );
+  if (!sessionRes.ok) {
+    return Response.json({ error: 'Failed to create session' }, { status: 500 });
+  }
+
+  console.log(`[Auth] password_login result=ok ip=${clientIP}`);
+  return new Response(JSON.stringify(user), {
+    headers: {
+      'Content-Type': 'application/json',
+      'Set-Cookie': `session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`,
+    },
+  });
 }

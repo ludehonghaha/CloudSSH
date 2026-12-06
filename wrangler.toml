@@ -5,6 +5,10 @@ workers_dev = true
 
 [vars]
 DEBUG_MODE = "false"
+# 用户无操作空闲超时：默认 30 分钟（支持 30m / 1h / 1800s / 纯数字按秒）；设为 "0" 禁用
+IDLE_TIMEOUT = "30m"
+# 是否强制登录后才能使用 SSH（GitHub 或单管理员密码会话均满足）
+REQUIRE_AUTH = "true"
 OPS_GITHUB_ID = "254142048"
 
 # 构建监视路径：仅源代码变动时触发重新构建
@@ -15,11 +19,15 @@ watch_dir = "."
 # - OPS_API_TOKEN（ChatGPT / automation Ops Gateway Bearer Token，必须保密）
 # - GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET（GitHub OAuth）
 # - GITHUB_ALLOWED_USER_IDS（可选，逗号分隔的 GitHub 数字用户 ID 白名单）
-# - REQUIRE_GITHUB_AUTH（可选，true 时禁用匿名 SSH，要求 GitHub 登录）
-# - ENABLE_SSH_SHARING（可选，true 时允许登录用户创建一次性 SSH 分享）
-# - TURNSTILE_SECRET / TURNSTILE_SITEKEY（Bot 验证）
+# - TURNSTILE_SECRET / TURNSTILE_SITEKEY（Bot 验证；默认不部署，用户自行选择加入。
+#   经 Git/CLI 部署的实例建议 SECRET 用 Dashboard Secret 类型——Secret 不受部署覆盖）
 # - BASE_URL（OAuth 回调地址，需与实际域名一致）
 # OPS_GITHUB_ID 固定在 vars 中，只允许当前仓库所有者的 CloudSSH 用户数据被 Ops API 访问。
+# - ADMIN_PASSWORD_HASH（单管理员密码登录；`pnpm run hash-password` 生成，非空即启用密码模式，
+#   与 GitHub OAuth 互斥且优先级更高；置空/删除即刻退回 GitHub 模式；务必设为 Secret 类型）
+# - CF_ACCESS（可选；true 强制要求 ctx.access 已验证身份；请用 hostname-based Access 保护完整域名，
+#   Worker 级 Access 不支持 WebSocket。未设置时也自动感知运行时身份，不信任邮箱请求头）
+# - MOBILE_API_ENABLED（可选；设 false 关闭移动设备配对及同步。已有 GitHub/管理员登录时无需新增变量）
 
 [[durable_objects.bindings]]
 name = "SSH_SESSION"
@@ -33,6 +41,17 @@ class_name = "UserDBDO"
 name = "SSH_SHARE"
 class_name = "SSHShareDO"
 
+[[durable_objects.bindings]]
+name = "MCP_EXECUTION"
+class_name = "MCPExecutionDO"
+
+[[durable_objects.bindings]]
+name = "RDP_AUTHORITY"
+class_name = "RdpAuthorityDO"
+
+[[durable_objects.bindings]]
+name = "MOBILE_AUTH"
+class_name = "MobileAuthDO"
 # 首次部署及后续迁移通过 migration tag 初始化 SQLite Durable Object 类；
 # 已有环境新增或变更 DO 类时必须追加新的、不可复用的 migration tag
 [[migrations]]
@@ -43,6 +62,28 @@ new_sqlite_classes = ["SSHSessionDO", "UserDBDO"]
 tag = "v2"
 new_sqlite_classes = ["SSHShareDO"]
 
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["MCPExecutionDO"]
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["RdpAuthorityDO"]
+
+[[migrations]]
+tag = "v5"
+new_sqlite_classes = ["MobileAuthDO"]
+# 浏览器 RDP 资源与 SSH 内联 HTML 分离；避免 Static Assets 路由改变原生 Access 上下文。
+[[rules]]
+type = "Data"
+globs = ["**/*.rdp-bin"]
+fallthrough = true
+
+[[rules]]
+type = "Text"
+globs = ["**/*.rdp-text"]
+fallthrough = true
+
 # ========== Test 环境 ==========
 # test 分支部署到独立 Worker；DO 类绑定相同，但实例与数据和生产环境隔离
 # 自定义域名请在 Cloudflare Dashboard 中手动绑定
@@ -51,6 +92,9 @@ name = "cloudssh-test"
 
 [env.test.vars]
 DEBUG_MODE = "true"
+IDLE_TIMEOUT = "30m"
+# test 环境默认要求登录（验证强制登录链路）
+REQUIRE_AUTH = "true"
 OPS_GITHUB_ID = "254142048"
 
 [[env.test.durable_objects.bindings]]
@@ -64,3 +108,12 @@ class_name = "UserDBDO"
 [[env.test.durable_objects.bindings]]
 name = "SSH_SHARE"
 class_name = "SSHShareDO"
+[[env.test.durable_objects.bindings]]
+name = "MCP_EXECUTION"
+class_name = "MCPExecutionDO"
+[[env.test.durable_objects.bindings]]
+name = "RDP_AUTHORITY"
+class_name = "RdpAuthorityDO"
+[[env.test.durable_objects.bindings]]
+name = "MOBILE_AUTH"
+class_name = "MobileAuthDO"

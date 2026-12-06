@@ -8,16 +8,21 @@
  */
 
 export const MAX_SERVER_WORK_LOGS = 10;
-export const MAX_SERVER_KNOWLEDGE = 50;
+export const MAX_SERVER_KNOWLEDGE = 500;
+export const MAX_BATCH_DELETE_KNOWLEDGE_IDS = 100;
+
+/** 连续运维任务自动合并时间窗口（30分钟内视为连续排障/维护任务流） */
+export const CONSECUTIVE_TASK_WINDOW_MS = 30 * 60 * 1000;
 
 export const WORK_LOG_TITLE_MAX_LENGTH = 64;
 export const WORK_LOG_SUMMARY_MAX_LENGTH = 300;
 
 export const KNOWLEDGE_KEY_MAX_LENGTH = 64;
-export const KNOWLEDGE_VALUE_MAX_LENGTH = 512;
+export const KNOWLEDGE_VALUE_MAX_LENGTH = 16_384;
 
 export const VALID_KNOWLEDGE_CATEGORIES = ['credential', 'config', 'rule', 'note'] as const;
 export type KnowledgeCategory = (typeof VALID_KNOWLEDGE_CATEGORIES)[number];
+export type MemoryLocale = 'zh-CN' | 'zh-TW' | 'en-US';
 
 export interface ServerWorkLog {
   id: number;
@@ -43,6 +48,7 @@ export interface ServerKnowledgeItem {
 export interface UnifiedServerMemory {
   workLogs: ServerWorkLog[];
   knowledge: ServerKnowledgeItem[];
+  revision?: number;
 }
 
 const SENSITIVE_KEY_PATTERN =
@@ -63,30 +69,37 @@ export function isSensitiveKeyOrValue(key: string, value: string): boolean {
   return SENSITIVE_VALUE_PATTERNS.some((pattern) => pattern.test(value));
 }
 
+export type WorkLogMode = 'create' | 'update_latest';
+export type KnowledgeAction = 'set' | 'delete';
+
 /**
  * 校验并规范化工作记录输入
  */
-export function normalizeWorkLogInput(input: {
-  title?: unknown;
-  summary?: unknown;
-}): { ok: true; value: { title: string; summary: string } } | { ok: false; error: string } {
+export function normalizeWorkLogInput(
+  input: {
+    mode?: unknown;
+    title?: unknown;
+    summary?: unknown;
+  }
+):
+  | { ok: true; value: { mode: WorkLogMode; title: string; summary: string } }
+  | { ok: false; error: string } {
   if (typeof input.title !== 'string') return { ok: false, error: 'titleRequired' };
   const trimmedTitle = input.title.trim();
   if (!trimmedTitle) return { ok: false, error: 'titleRequired' };
-  if ([...trimmedTitle].length > WORK_LOG_TITLE_MAX_LENGTH) {
-    return { ok: false, error: 'titleTooLong' };
-  }
+  if ([...trimmedTitle].length > WORK_LOG_TITLE_MAX_LENGTH) return { ok: false, error: 'titleTooLong' };
 
   if (typeof input.summary !== 'string') return { ok: false, error: 'summaryRequired' };
   const trimmedSummary = input.summary.trim();
   if (!trimmedSummary) return { ok: false, error: 'summaryRequired' };
-  if ([...trimmedSummary].length > WORK_LOG_SUMMARY_MAX_LENGTH) {
-    return { ok: false, error: 'summaryTooLong' };
-  }
+  if ([...trimmedSummary].length > WORK_LOG_SUMMARY_MAX_LENGTH) return { ok: false, error: 'summaryTooLong' };
+
+  const mode: WorkLogMode = input.mode === 'update_latest' ? 'update_latest' : 'create';
 
   return {
     ok: true,
     value: {
+      mode,
       title: trimmedTitle,
       summary: trimmedSummary,
     },
@@ -96,43 +109,89 @@ export function normalizeWorkLogInput(input: {
 /**
  * 校验并规范化知识与凭据输入
  */
-export function normalizeKnowledgeInput(input: {
-  category?: unknown;
-  key?: unknown;
-  value?: unknown;
-}): { ok: true; value: { category: KnowledgeCategory; key: string; value: string } } | { ok: false; error: string } {
+export function normalizeKnowledgeInput(
+  input: {
+    action?: unknown;
+    category?: unknown;
+    key?: unknown;
+    value?: unknown;
+  }
+):
+  | {
+      ok: true;
+      value: { action: KnowledgeAction; category: KnowledgeCategory; key: string; value: string };
+    }
+  | { ok: false; error: string } {
   if (typeof input.key !== 'string') return { ok: false, error: 'keyRequired' };
-  const trimmedKey = input.key.trim();
-  if (!trimmedKey) return { ok: false, error: 'keyRequired' };
+  const rawKey = input.key.trim();
+  if (!rawKey) return { ok: false, error: 'keyRequired' };
+  // Key 统一小写并将空白与连字符转为下划线，实现真正的实体对齐与去重
+  const trimmedKey = rawKey.toLowerCase().replace(/[\s-]+/g, '_');
   if ([...trimmedKey].length > KNOWLEDGE_KEY_MAX_LENGTH) {
     return { ok: false, error: 'keyTooLong' };
   }
 
-  if (typeof input.value !== 'string') return { ok: false, error: 'valueRequired' };
-  const trimmedValue = input.value.trim();
-  if (!trimmedValue) return { ok: false, error: 'valueRequired' };
-  if ([...trimmedValue].length > KNOWLEDGE_VALUE_MAX_LENGTH) {
-    return { ok: false, error: 'valueTooLong' };
+  const action: KnowledgeAction = input.action === 'delete' ? 'delete' : 'set';
+  if (action === 'delete') {
+    return {
+      ok: true,
+      value: {
+        action: 'delete',
+        category: 'note',
+        key: trimmedKey,
+        value: '',
+      },
+    };
   }
 
+  if (typeof input.value !== 'string') return { ok: false, error: 'valueRequired' };
   let category: KnowledgeCategory = 'note';
   if (
     typeof input.category === 'string' &&
     VALID_KNOWLEDGE_CATEGORIES.includes(input.category as KnowledgeCategory)
   ) {
     category = input.category as KnowledgeCategory;
-  } else if (isSensitiveKeyOrValue(trimmedKey, trimmedValue)) {
+  } else if (isSensitiveKeyOrValue(trimmedKey, input.value)) {
     category = 'credential';
   }
 
-  return {
-    ok: true,
-    value: {
-      category,
-      key: trimmedKey,
-      value: trimmedValue,
-    },
-  };
+  // Credentials are reusable values, not display text: preserve spaces, newlines and empty passwords.
+  const credential = category === 'credential' || isSensitiveKeyOrValue(trimmedKey, input.value);
+  const value = credential ? input.value : input.value.trim();
+  if (!value && !credential) return { ok: false, error: 'valueRequired' };
+  if ([...value].length > KNOWLEDGE_VALUE_MAX_LENGTH) return { ok: false, error: 'valueTooLong' };
+  return { ok: true, value: { action: 'set', category, key: trimmedKey, value } };
+}
+
+/**
+ * 校验并规范化批量删除知识输入
+ */
+export function normalizeBatchDeleteKnowledgeInput(input: unknown):
+  | {
+      ok: true;
+      value: { ids: number[] };
+    }
+  | { ok: false; error: string } {
+  if (!input || typeof input !== 'object') return { ok: false, error: 'invalidBody' };
+  const { ids } = input as { ids?: unknown };
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return { ok: false, error: 'idsRequired' };
+  }
+  if (ids.length > MAX_BATCH_DELETE_KNOWLEDGE_IDS) {
+    return { ok: false, error: 'tooManyIds' };
+  }
+  const validIds: number[] = [];
+  for (const id of ids) {
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      validIds.push(id);
+    } else {
+      return { ok: false, error: 'invalidId' };
+    }
+  }
+  if (validIds.length === 0) {
+    return { ok: false, error: 'idsRequired' };
+  }
+  return { ok: true, value: { ids: Array.from(new Set(validIds)) } };
 }
 
 function getTimeParts(timestamp: number, timeZone?: string) {
@@ -166,8 +225,9 @@ function getTimeParts(timestamp: number, timeZone?: string) {
       map[p.type] = p.value;
     }
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const dayOfWeek =
-      days.includes(map.weekday) ? days.indexOf(map.weekday) : new Date(timestamp).getDay();
+    const dayOfWeek = days.includes(map.weekday)
+      ? days.indexOf(map.weekday)
+      : new Date(timestamp).getDay();
     return {
       year: parseInt(map.year, 10),
       month: parseInt(map.month, 10),
@@ -196,7 +256,7 @@ function getTimeParts(timestamp: number, timeZone?: string) {
  */
 export function formatCurrentTimeAnchor(
   timestamp: number = Date.now(),
-  locale: 'zh-CN' | 'en-US' = 'zh-CN',
+  locale: MemoryLocale = 'zh-CN',
   timeZone?: string
 ): string {
   const parts = getTimeParts(timestamp, timeZone);
@@ -208,10 +268,20 @@ export function formatCurrentTimeAnchor(
   const mm = pad(parts.minutes);
   const ss = pad(parts.seconds);
 
-  const daysZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const daysZhCN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const daysZhTW = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
   const daysEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const dayStr = locale === 'en-US' ? daysEn[parts.dayOfWeek] : daysZh[parts.dayOfWeek];
-  const tzSuffix = timeZone ? (locale === 'en-US' ? `, Timezone: ${timeZone}` : `, 时区: ${timeZone}`) : '';
+  const dayStr =
+    locale === 'en-US'
+      ? daysEn[parts.dayOfWeek]
+      : (locale === 'zh-TW' ? daysZhTW : daysZhCN)[parts.dayOfWeek];
+  const tzSuffix = timeZone
+    ? locale === 'en-US'
+      ? `, Timezone: ${timeZone}`
+      : locale === 'zh-TW'
+        ? `, 時區: ${timeZone}`
+        : `, 时区: ${timeZone}`
+    : '';
 
   return `${y}-${m}-${d} ${hh}:${mm}:${ss} (${dayStr}${tzSuffix})`;
 }
@@ -222,10 +292,24 @@ export function formatCurrentTimeAnchor(
 export function formatTimestampWithRelative(
   timestamp: number,
   baseTimestamp: number = Date.now(),
-  locale: 'zh-CN' | 'en-US' = 'zh-CN',
+  locale: MemoryLocale = 'zh-CN',
   timeZone?: string
 ): string {
   const isEn = locale === 'en-US';
+  const relativeZh =
+    locale === 'zh-TW'
+      ? {
+          today: '今天',
+          yesterday: '昨天',
+          twoDaysAgo: '前天',
+          daysAgo: (days: number) => `${days} 天前`,
+        }
+      : {
+          today: '今天',
+          yesterday: '昨天',
+          twoDaysAgo: '前天',
+          daysAgo: (days: number) => `${days}天前`,
+        };
   const targetParts = getTimeParts(timestamp, timeZone);
   const baseParts = getTimeParts(baseTimestamp, timeZone);
 
@@ -236,22 +320,24 @@ export function formatTimestampWithRelative(
   const hh = pad(targetParts.hours);
   const mm = pad(targetParts.minutes);
 
-  const startOfTarget = new Date(Date.UTC(targetParts.year, targetParts.month - 1, targetParts.day)).getTime();
-  const startOfBase = new Date(Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day)).getTime();
+  const startOfTarget = new Date(
+    Date.UTC(targetParts.year, targetParts.month - 1, targetParts.day)
+  ).getTime();
+  const startOfBase = new Date(
+    Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day)
+  ).getTime();
   const dayDiff = Math.round((startOfBase - startOfTarget) / 86_400_000);
 
   let relative = '';
   if (dayDiff === 0) {
-    relative = isEn ? 'Today' : '今天';
+    relative = isEn ? 'Today' : relativeZh.today;
   } else if (dayDiff === 1) {
-    relative = isEn ? 'Yesterday' : '昨天';
+    relative = isEn ? 'Yesterday' : relativeZh.yesterday;
   } else if (dayDiff === 2) {
-    relative = isEn ? '2 days ago' : '前天';
+    relative = isEn ? '2 days ago' : relativeZh.twoDaysAgo;
   } else if (dayDiff > 2 && dayDiff <= 30) {
-    relative = isEn ? `${dayDiff} days ago` : `${dayDiff}天前`;
-  } else {
-    relative = `${y}-${m}-${d}`;
+    relative = isEn ? `${dayDiff} days ago` : relativeZh.daysAgo(dayDiff);
   }
 
-  return `${y}-${m}-${d} ${hh}:${mm} (${relative})`;
+  return relative ? `${y}-${m}-${d} ${hh}:${mm} (${relative})` : `${y}-${m}-${d} ${hh}:${mm}`;
 }

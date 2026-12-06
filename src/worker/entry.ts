@@ -1,19 +1,15 @@
-import type { Env } from '../types';
-import app from './index';
-import { handleMcpGateway } from './mcp-gateway';
-import { handleMcpOAuthRoute } from './mcp-oauth';
+import { wrapForkEntry } from './fork-entry';
+import rdpEntry from './rdp-entry';
 
-export { SSHSessionDO, SSHShareDO, UserDBDO } from './index';
+export { wrapForkEntry, type BaseWorker } from './fork-entry';
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const oauthResponse = await handleMcpOAuthRoute(request, env);
-    if (oauthResponse) return oauthResponse;
+export {
+  MCPExecutionDO,
+  MobileAuthDO,
+  RdpAuthorityDO,
+  SSHSessionDO,
+  SSHShareDO,
+  UserDBDO,
+} from './rdp-entry';
 
-    const url = new URL(request.url);
-    if (url.pathname === '/mcp') {
-      return handleMcpGateway(request, env);
-    }
-    return app.fetch(request, env);
-  },
-};
+export default wrapForkEntry(rdpEntry);

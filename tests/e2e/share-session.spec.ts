@@ -1,6 +1,8 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
+import { blockOptionalThirdPartyAssets } from './helpers';
 
 test('分享凭证立即离开地址栏，并且只在接收者明确确认后领取', async ({ page }) => {
+  await blockOptionalThirdPartyAssets(page);
   const token = 'a'.repeat(43);
   let claimCount = 0;
   await page.route('**/api/share/claim', async (route) => {
@@ -14,7 +16,7 @@ test('分享凭证立即离开地址栏，并且只在接收者明确确认后�
 
   await page.goto(`/#/share/${token}`);
 
-  await expect(page).toHaveURL('http://127.0.0.1:4173/');
+  await expect(page).toHaveURL('/');
   await expect(page.locator('#share-claim-btn')).toBeVisible();
   expect(claimCount).toBe(0);
 

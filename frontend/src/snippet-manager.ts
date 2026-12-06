@@ -15,6 +15,7 @@ import {
   SNIPPET_NAME_MAX_LENGTH,
 } from '../../src/snippet-schema';
 import { copyTextToClipboard } from './clipboard';
+import { attachDrawerSwipeToClose } from './drawer-swipe';
 import { onLocaleChange, t } from './i18n';
 import {
   type CommandSnippet,
@@ -35,6 +36,8 @@ export interface SnippetManagerDeps {
   getTerminal: () => SSHTerminal | null;
   /** 是否已登录（决定云端/本地存储后端）。 */
   isAuthenticated: () => boolean;
+  /** 抽屉展开/收起状态变更通知 */
+  onStateChange?: () => void;
 }
 
 export const PANEL_ID = 'snippet-panel';
@@ -99,6 +102,8 @@ export class SnippetManager {
   private backdropElement: HTMLElement | null = null;
   private snippets: CommandSnippet[] = [];
   private editingId: string | null = null;
+  private savedDraft: string | null = null;
+  private formGeneration = 0;
   private busy = false;
   private searchQuery = '';
   private selectedCategory = CATEGORY_ALL;
@@ -133,6 +138,7 @@ export class SnippetManager {
     this.visible = true;
     this.backdropElement.classList.remove('opacity-0', 'pointer-events-none');
     this.panelContainer.style.transform = 'translateX(0)';
+    this.deps.onStateChange?.();
 
     this.updateStorageBadge();
     await this.reload();
@@ -151,6 +157,7 @@ export class SnippetManager {
     this.visible = false;
     this.backdropElement.classList.add('opacity-0', 'pointer-events-none');
     this.panelContainer.style.transform = 'translateX(100%)';
+    this.deps.onStateChange?.();
 
     this.searchQuery = '';
     const searchInput = document.getElementById('snippet-search-input') as HTMLInputElement | null;
@@ -159,6 +166,10 @@ export class SnippetManager {
     if (clearBtn) clearBtn.classList.add('hidden');
 
     this.collapseForm();
+  }
+
+  isOpen(): boolean {
+    return this.visible;
   }
 
   toggle(): void {
@@ -185,12 +196,29 @@ export class SnippetManager {
 
   private async reload(): Promise<void> {
     const listEl = document.getElementById('snippet-list');
+    this.renderListSkeleton(listEl);
     try {
       this.snippets = await this.store.list();
       this.render();
     } catch {
       if (listEl) listEl.textContent = t('snippets.loadFailed');
       notify(t('snippets.loadFailed'), { variant: 'danger' });
+    }
+  }
+
+  private renderListSkeleton(listEl: HTMLElement | null): void {
+    if (!listEl) return;
+    listEl.textContent = '';
+    listEl.setAttribute('aria-busy', 'true');
+    for (let i = 0; i < 3; i++) {
+      const card = createElement('div', 'skeleton-card space-y-2');
+      card.setAttribute('aria-hidden', 'true');
+      const title = createElement('div', 'skeleton-line');
+      title.style.width = '42%';
+      const body = createElement('div', 'skeleton-line');
+      body.style.width = '78%';
+      card.append(title, body);
+      listEl.appendChild(card);
     }
   }
 
@@ -215,9 +243,12 @@ export class SnippetManager {
       'fixed top-0 right-0 h-full z-[96] flex flex-col bg-surface border-l border-outline-variant shadow-2xl transition-transform duration-300 ease-in-out text-on-surface'
     );
     panel.id = PANEL_ID;
-    panel.style.width = 'min(clamp(440px, 45vw, 680px), 100vw)';
     panel.style.transform = 'translateX(100%)';
     this.panelContainer = panel;
+    attachDrawerSwipeToClose(panel, {
+      headerSelector: '.sftp-panel-header',
+      onClose: () => this.close(),
+    });
 
     // 1. Header 栏
     panel.appendChild(this.createHeader());
@@ -290,7 +321,7 @@ export class SnippetManager {
 
     const closeBtn = createElement(
       'button',
-      'hover:opacity-80 transition-opacity cursor-pointer p-1 text-on-surface-variant'
+      'panel-close-btn'
     );
     closeBtn.id = 'snippet-close-btn';
     closeBtn.type = 'button';
@@ -312,26 +343,28 @@ export class SnippetManager {
     // 搜索输入框
     const searchWrapper = createElement(
       'div',
-      'flex-1 relative flex items-center min-w-0 h-[30px] rounded border border-outline-variant bg-surface-variant/20 focus-within:border-primary-container'
+      'flex-1 relative flex items-center min-w-0'
     );
-    const searchIcon = createIcon('search', '15px');
-    searchIcon.className =
-      'material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none select-none';
-    searchWrapper.appendChild(searchIcon);
 
     const searchInput = createElement(
       'input',
-      'w-full h-full bg-transparent text-[12px] outline-none terminal-input border-0 font-ui'
+      'terminal-input w-full h-[30px] text-[12px] outline-none font-ui'
     );
     searchInput.id = 'snippet-search-input';
     searchInput.type = 'search';
     searchInput.placeholder = t('snippets.searchPlaceholder');
-    searchInput.style.paddingLeft = '32px';
+    searchInput.style.paddingLeft = '30px';
     searchInput.style.paddingRight = '28px';
+    searchWrapper.appendChild(searchInput);
+
+    const searchIcon = createIcon('search', '15px');
+    searchIcon.className =
+      'material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none select-none z-10';
+    searchWrapper.appendChild(searchIcon);
 
     const clearBtn = createElement(
       'button',
-      'absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-0.5 cursor-pointer hidden'
+      'absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-0.5 cursor-pointer hidden z-10'
     );
     clearBtn.id = 'snippet-search-clear-btn';
     clearBtn.type = 'button';
@@ -352,7 +385,6 @@ export class SnippetManager {
       clearBtn.classList.toggle('hidden', !searchInput.value.trim());
       this.renderList();
     });
-    searchWrapper.appendChild(searchInput);
     toolbar.appendChild(searchWrapper);
 
     // “新建片段” 按钮
@@ -532,6 +564,7 @@ export class SnippetManager {
     actions.appendChild(saveBtn);
 
     form.appendChild(actions);
+    for (const event of ['input', 'change']) form.addEventListener(event, () => this.syncSaveButton());
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.save();
@@ -683,6 +716,7 @@ export class SnippetManager {
     const footerStatus = document.getElementById('snippet-footer-status');
     if (!listEl) return;
     listEl.textContent = '';
+    listEl.removeAttribute('aria-busy');
 
     const filtered = filterSnippets(this.snippets, this.searchQuery, this.selectedCategory);
 
@@ -701,9 +735,14 @@ export class SnippetManager {
         'div',
         'flex flex-col items-center justify-center h-48 text-muted space-y-2'
       );
-      const icon = createIcon('inbox', '36px');
-      icon.className = 'material-symbols-outlined opacity-40';
-      emptyBox.appendChild(icon);
+      const badge = createElement('div', 'empty-state-badge');
+      badge.setAttribute('aria-hidden', 'true');
+      badge.style.width = '60px';
+      badge.style.height = '60px';
+      badge.style.marginBottom = '8px';
+      const icon = createIcon('inbox', '28px');
+      badge.appendChild(icon);
+      emptyBox.appendChild(badge);
       emptyBox.appendChild(createElement('p', 'text-xs', t('snippets.empty')));
       listEl.appendChild(emptyBox);
       return;
@@ -714,9 +753,14 @@ export class SnippetManager {
         'div',
         'flex flex-col items-center justify-center h-48 text-muted space-y-2'
       );
-      const icon = createIcon('search_off', '36px');
-      icon.className = 'material-symbols-outlined opacity-40';
-      emptyBox.appendChild(icon);
+      const badge = createElement('div', 'empty-state-badge');
+      badge.setAttribute('aria-hidden', 'true');
+      badge.style.width = '60px';
+      badge.style.height = '60px';
+      badge.style.marginBottom = '8px';
+      const icon = createIcon('search_off', '28px');
+      badge.appendChild(icon);
+      emptyBox.appendChild(badge);
       emptyBox.appendChild(createElement('p', 'text-xs', t('snippets.noMatches')));
       listEl.appendChild(emptyBox);
       return;
@@ -857,6 +901,7 @@ export class SnippetManager {
 
     if (!container) return;
 
+    this.formGeneration++;
     this.formExpanded = true;
     container.classList.remove('hidden');
 
@@ -885,6 +930,8 @@ export class SnippetManager {
       if (newBtnLabel) newBtnLabel.textContent = t('common.cancel');
     }
 
+    this.savedDraft = snippet ? this.draftKey() : null;
+    this.syncSaveButton();
     nameInput?.focus();
   }
 
@@ -893,8 +940,10 @@ export class SnippetManager {
     const newBtnLabel = document.getElementById('snippet-new-btn-label');
     if (container) container.classList.add('hidden');
     if (newBtnLabel) newBtnLabel.textContent = t('snippets.newSnippet');
+    this.formGeneration++;
     this.formExpanded = false;
     this.editingId = null;
+    this.savedDraft = null;
 
     const nameInput = document.getElementById('snippet-name-input') as HTMLInputElement | null;
     const catInput = document.getElementById('snippet-category-input') as HTMLInputElement | null;
@@ -967,20 +1016,29 @@ export class SnippetManager {
     this.close();
   }
 
+  private readDraft() {
+    const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
+    return { name: value('snippet-name-input'), category: value('snippet-category-input'), command: value('snippet-command-input') };
+  }
+
+  private draftKey({ name, category, command } = this.readDraft()): string {
+    // Same whitespace normalization as the store; keep internal command whitespace intact.
+    return JSON.stringify([name.trim(), category.trim(), command.trim()]);
+  }
+
+  private syncSaveButton(): void {
+    const save = document.querySelector<HTMLButtonElement>('#snippet-save-btn');
+    if (save) save.disabled = this.busy || this.draftKey() === this.savedDraft;
+  }
+
   private async save(): Promise<void> {
-    if (this.busy) return;
-    const nameInput = document.getElementById('snippet-name-input') as HTMLInputElement | null;
-    const catInput = document.getElementById('snippet-category-input') as HTMLInputElement | null;
-    const cmdInput = document.getElementById('snippet-command-input') as HTMLTextAreaElement | null;
-    const saveBtn = document.getElementById('snippet-save-btn') as HTMLButtonElement | null;
-    if (!nameInput || !cmdInput) return;
-
-    const name = nameInput.value;
-    const category = catInput?.value ?? '';
-    const command = cmdInput.value;
-
+    if (this.busy || !this.formExpanded) return;
+    const draft = this.readDraft();
+    if (this.draftKey(draft) === this.savedDraft) return;
+    const { name, category, command } = draft;
+    const generation = this.formGeneration;
     this.busy = true;
-    if (saveBtn) saveBtn.disabled = true;
+    this.syncSaveButton();
     try {
       if (this.editingId) {
         await this.store.update(this.editingId, name, command, category);
@@ -988,13 +1046,13 @@ export class SnippetManager {
         await this.store.create(name, command, category);
       }
       notify(t('snippets.saved'), { variant: 'success' });
-      this.collapseForm();
+      if (generation === this.formGeneration) this.collapseForm();
       await this.reload();
     } catch (err) {
       notify(snippetErrorMessage(err), { variant: 'danger' });
     } finally {
       this.busy = false;
-      if (saveBtn) saveBtn.disabled = false;
+      this.syncSaveButton();
     }
   }
 
