@@ -1,9 +1,10 @@
 <div align="center">
   <img src="./logo.svg" alt="CloudSSH" width="480">
-  <p>A Serverless Web SSH Terminal built on Cloudflare Workers: Connect and manage your servers directly from the browser.</p>
-  <p><b>Ultra-lightweight · Out-of-the-box · Cyberpunk UI</b></p>
+  <p>A browser-based SSH terminal, SFTP client, and built-in Windows Remote Desktop on Cloudflare Workers—no self-hosted gateway required.</p>
+  <p><b>Ultra-lightweight · Out-of-the-box · Multi-Theme Terminal & RDP</b></p>
   <p>
     <a href="https://github.com/newbietan/CloudSSH/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/newbietan/CloudSSH?style=flat&logo=github"></a>
+    <a href="https://afdian.com/a/newbietan" target="_blank"><img alt="Afdian" src="https://img.shields.io/badge/Afdian-Sponsor-946ce6?style=flat&logo=afdian&logoColor=white"></a>
     <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
     <img alt="Cloudflare" src="https://img.shields.io/badge/Cloudflare-F38020?style=flat&logo=cloudflare&logoColor=white">
     <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&logo=typescript&logoColor=white">
@@ -13,9 +14,12 @@
     <a href="#highlights">Highlights</a> ·
     <a href="#features">Features</a> ·
     <a href="#quick-start">Deployment</a> ·
+    <a href="#usage-guide">Usage Guide</a> ·
     <a href="#architecture">Architecture</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
     <a href="#contributors">Contributors</a> ·
+    <a href="#sponsor">Sponsor</a> ·
+    <a href="#special-thanks">Special Thanks</a> ·
     <a href="#license">License</a>
   </p>
   <p>
@@ -25,11 +29,11 @@
 </div>
 
 > [!TIP]
-> **CloudSSH** utilizes Cloudflare Workers' TCP Sockets support to handle SSH protocol parsing and forwarding at edge nodes, providing a low-latency Web Terminal experience.
+> **CloudSSH** handles connections and sessions at edge nodes using Cloudflare Workers TCP Sockets, WebSockets, and Durable Objects—giving you Linux/Unix (SSH + SFTP) and Windows Remote Desktop (RDP) straight from your browser.
 
 ## Demo
 
-> Imagine opening your browser anytime, anywhere, and connecting to your server with a highly futuristic cyberpunk UI, without installing any SSH client.
+> Connect to and manage your servers from any browser without installing a standalone SSH or desktop client.
 
 <div align="center">
   <a href="https://www.bilibili.com/video/BV1UgMt6UEdF" target="_blank" title="Click to play video">
@@ -42,20 +46,31 @@
 
 ## Table of Contents
 
+<details>
+<summary><b>Click to expand Table of Contents</b></summary>
+
 - [Highlights](#highlights)
 - [Features](#features)
 - [Architecture](#architecture)
 - [Quick Deployment](#quick-start)
-  - [GitHub Integration](#method-1-deploy-via-github-integration-recommended)
-    - [Automatically Sync Upstream](#optional-automatically-sync-upstream-releases)
+  - [Deploy via GitHub Integration](#recommended-deploy-via-github-integration)
+  - [Automatically Sync Upstream](#sync-upstream)
   - [Configurable Environment Variables](#configurable-environment-variables)
-  - [Configure Turnstile](#optional-configure-turnstile-human-verification)
-  - [Configure GitHub OAuth](#optional-configure-github-oauth-login--server-management)
+  - [Authentication & Verification (Access / Admin Password / Turnstile / GitHub OAuth)](#optional-enable-cloudflare-zero-trust-access-login)
+- [Usage Guide](#usage-guide)
+  - [Windows Remote Desktop](#windows-rdp)
+  - [Connecting via Cloudflare Tunnel](#connecting-via-cloudflare-tunnel)
+  - [Using SSH Jump Hosts](#using-ssh-jump-hosts)
+  - [Using One-Time SSH Sharing](#using-one-time-ssh-sharing)
+  - [Configure a Target Server for Cloudflare SSH CA](#configure-a-target-server-for-cloudflare-ssh-ca)
+  - [Configure AI Operations Assistant (Responses API)](#configure-ai-operations-assistant-responses-api)
 - [Development](#development)
-  - [Local Development](#local-development)
-  - [Tech Stack](#tech-stack)
 - [Contributors](#contributors)
+- [Sponsor](#sponsor)
+- [Special Thanks](#special-thanks)
 - [License](#license)
+
+</details>
 
 <a id="highlights"></a>
 
@@ -63,53 +78,65 @@
 
 ### Ultimate Serverless
 
-- **Zero Server Cost**: Pure frontend + Cloudflare Workers, no backend servers to maintain.
-- **Edge Acceleration**: Cloudflare's global edge network routes connections to the nearest location for low-latency SSH.
+- **No gateway to maintain**: Everything runs on a Cloudflare Worker and SQLite-backed Durable Objects; limits and billing follow your Cloudflare plan.
+- **Edge Acceleration**: Cloudflare's global network routes traffic from nearby edges, with smart placement for direct entries.
 
 ### Out of the Box
 
-- **One-Click Deployment**: Fork the repo and connect GitHub in the Cloudflare Dashboard to build and deploy automatically, no local environment needed.
-- **Modern Tech Stack**: TypeScript + Vite + Tailwind CSS + xterm.js, balancing performance and maintainability.
+- **One-Click Deployment**: Fork the repository and connect GitHub in the Cloudflare Dashboard for automatic builds and deployments with zero local setup.
+- **Single-Bundle Delivery**: The frontend and self-hosted fonts/icons are inlined into the Worker; FreeRDP WASM and desktop assets load on demand without bloating ordinary SSH page loads.
 
 ### Secure and Reliable
 
-- **Two-Segment Encryption**: HTTPS/WSS between browser and Worker; the Worker-to-server segment uses the full SSH-2.0 protocol (Curve25519-SHA256/ECDH-NISTP256 key exchange, AES-256-GCM/CTR encryption, HMAC-SHA2 integrity).
-- **Host-Key Verification**: Ed25519/ECDSA P-256/P-384/P-521/RSA signature checks with a SHA-256 fingerprint on first connection (TOFU).
-- **Defense in Depth**: IPv6/reserved-address SSRF blocking plus DNS-rebinding protection, bounded in-memory rate limiting, Turnstile verification, and AES-256-GCM encryption for saved credentials in per-user SQLite storage.
-- **Session Isolation**: Each terminal session runs in an independent Durable Object; an active outbound SSH TCP connection keeps it awake.
-- **Internal Credential Flow**: On one-click connect, the server decrypts credentials and hands them to the session via a one-time token; the browser never sees the plaintext.
+- **Two-Segment Encryption**: HTTPS/WSS between browser and Worker; a pure TypeScript SSH-2.0 stack between Worker and server (Curve25519-SHA256 / ECDH-NISTP256 KEX, AES-256-GCM/CTR, HMAC-SHA2).
+- **Strict Host Verification & TOFU**: Supports Ed25519, ECDSA P-256/P-384/P-521, RSA-SHA2, and OpenSSH host certificates. Verification remains public-key TOFU—embedded CAs are not automatically trusted, certificate renewals keep the same fingerprint, and key changes always require explicit confirmation.
+- **Browser-Local Key Unlocking & MFA**: Unlock OpenSSH bcrypt/AES-CTR and PKCS#8 PBES2 private keys locally in the browser (passphrases are neither saved nor sent to the Worker; unlocked keys still reach the Worker for SSH signing, and anonymous imports stay transient), plus a password second factor after public-key auth and multi-round OTP challenges. See [SSH compatibility notes](docs/ssh-compatibility.md).
+- **Defense in Depth**: IPv4/IPv6 and DNS-rebinding SSRF blocking, bounded Worker rate limiting, same-origin checks, Turnstile bot protection, inactivity idle timeouts, and per-user AES-256-GCM encrypted SQLite storage.
+- **Minimal Credential Exposure**: SSH connections use one-time tickets without returning saved passwords or keys to the browser; Windows Remote Desktop delivers encrypted login envelopes bound to an ephemeral browser key only on an explicit desktop launch, and device lists never return plaintext passwords.
 
 <a id="features"></a>
 
 ## Features
 
-- **Pure TypeScript SSH-2.0 Implementation**: Fully self-developed SSH protocol stack, with no dependency on any third-party SSH libraries, implementing all cryptographic operations based on Web Crypto API.
-- **Multi-Algorithm Key Exchange**: Supports Curve25519-SHA256 (preferred) and ECDH-NISTP256 KEX algorithms, compatible with various SSH servers (including Dropbear).
-- **Reliable Key Transitions and Packet Framing**: Re-evaluates encryption and authentication state for every packet, including servers that return `SSH_MSG_NEWKEYS` and the first encrypted packet in the same TCP chunk.
-- **IPv4/IPv6 Dual Stack**: Full support for both IPv4 and IPv6 address connections, including automatic handling of IPv6 bracket notation.
-- **Multiple Auth Methods**: Supports standard SSH password authentication, multi-round RFC 4256 `keyboard-interactive` authentication, and OpenSSH-format Ed25519, ECDSA P-256/P-384/P-521, and RSA private keys. Interactive authentication supports passwords, OTPs, multiple prompts, and a second factor after public-key authentication. Server prompts appear in a connection-bound safety dialog, and a saved password is substituted only after an explicit user action. RSA uses RSA-SHA2-256/512 by default; legacy `ssh-rsa` SHA-1 is allowed only through explicit compatibility configuration.
-- **SSH Jump Hosts / Bastions**: Signed-in users may select another saved server as a jump host. CloudSSH builds each layer with the standard RFC 4254 `direct-tcpip` channel and does not require `ssh`, `nc`, or `socat` on the remote host. Up to 3 jump hosts are supported; the final target's terminal, SFTP, and AI Agent use the complete encrypted chain. Authentication and path-scoped host-key verification run independently at every hop.
-- **One-Time SSH Access Sharing**: Optionally lets signed-in users share saved servers. The link contains only a 256-bit random capability, never the host, username, password, private key, or jump route. Only its hash is stored; it can be claimed once and has separate claim and session lifetimes. Shared sessions allow the terminal and SFTP while the backend disables AI Agent, OS detection, host-key mutation, and reconnect. Owners can revoke live access and review share-only lifecycle, SFTP, and terminal-output records.
-- **MitM Protection (TOFU)**: Automatically extracts and prints the server's Host Key (SHA-256 fingerprint) on the first connection, supporting Ed25519/ECDSA/RSA signature verification, and caches known host keys locally and via API to prevent MitM on future connections.
-- **Geek Terminal Experience**: Powered by `@xterm/xterm` and the `@xterm/addon-webgl` hardware acceleration rendering engine, ensuring silky smooth scrolling even with massive log outputs.
-- **Reliable Terminal Clipboard Interaction**: Completing a terminal selection with a mouse automatically copies it, and right-click pastes directly. On touch devices, tapping Copy in the shortcut bar enters selection mode; drag across terminal text and tap Copy again to finish, avoiding unreliable long-press selection, while Paste remains a separate action. Paste data follows xterm.js's native input pipeline, emits bracketed-paste control sequences only when the remote application enables that mode, and normalizes line endings for compatibility with Vim and regular shells.
-- **Mobile Terminal Support**: Phones and tablets get dynamic visual-viewport sizing, soft-keyboard and safe-area handling, iOS Chinese IME compatibility, a compact action bar, one-shot Ctrl/Alt, Esc/Tab/arrows/Home/End/PgUp/PgDn shortcuts, and full-screen Agent/SFTP panels. After a page returns from the background, CloudSSH actively validates the WebSocket and replaces connections that only appear open. Anonymous sessions rebuild SSH from the current in-memory credentials, while signed-in saved servers request a fresh one-time connection token; the UI and terminal input return to the connected state only after `shell_ready`. Users may explicitly request fullscreen landscape; unsupported orientation locks fall back to a manual rotation hint without changing desktop layouts. If the mobile OS completely discards the page, the current shell cannot be resumed seamlessly.
-- **Customizable UI**: Theme V3 offers built-in Standard Dark, Standard Light, Cyberpunk, Apple, Gruvbox, CRT Amber, and Glass themes. V3 adds gradient/mesh background layers (with a readability scrim and a slow drift animation), a scanline/flicker/glow/noise effect registry, an independent surface-blur tier, and typography scaling, so themes differ far beyond color swaps. The companion [GitHub Pages theme editor](https://newbietan.github.io/CloudSSH/) provides live controls for colors, shape, density, font, shadows, motion, background layers, effects, and button/input/card/tab styles, with previews for login, server list, terminal + SFTP, and the AI Agent panel. Themes are imported, exported, backed up, and shared as JSON files. Signed-in users sync imported themes to their account for cross-browser restoration, while anonymous users keep them in the current browser only.
-- **SFTP Graphical File Manager**: Integrated with a complete SFTP v3 file transfer protocol, providing a graphical file browser interface. The toolbar features hierarchical path breadcrumbs navigation (click to jump directly to parent directories, click empty space to toggle absolute path text input), and file lists support bidirectional sorting by name, size, and modified time (directories stay pinned to the top). Supports one-click creation of new blank files with automatic CodeMirror editor opening. Supports directory browsing, file upload/download, creating new folders, file renaming, and deletion, plus plain selection, `Cmd/Ctrl` toggle selection, `Shift` range selection, select all, batch file downloads, and batch deletion. Double-clicking files is handled intelligently (text files open directly in the online editor, binary or oversized files automatically route to the serial download queue). Built-in CodeMirror online editor edits remote text files in place (≤2MB; UTF-8 editable, GBK/GB18030 detected as read-only), preserving the original line endings and BOM, with automatic remote-change detection and an explicit overwrite confirmation before saving, as well as line-wrapping preference toggling in the footer. Common configs (shell/YAML/JSON/Python/Markdown/HTML/CSS/Dockerfile/systemd, etc.) get syntax highlighting. Built on the SSH subsystem, it runs alongside terminal sessions without interference and supports download queues and upload cancellation.
-- **Native File Transfer**: Integrated with [trzsz.js](https://github.com/trzsz/trzsz.js), supporting `trz` (upload) / `tsz` (download) commands for file transfer, fully compatible with tmux sessions. Also supports drag-and-drop file upload to the terminal, directory transfer, and resumable transfers. (Requires [trzsz](https://trzsz.github.io/) installed on the remote server)
-- **Bilingual UI**: Ships built-in Simplified Chinese and English translations, automatically following the browser language with a manual override; the choice is persisted via a URL parameter or local storage (`cloudssh_locale`).
-- **GitHub OAuth Integration**: Supports GitHub login, allowing users to save and manage frequently used SSH servers for one-click connections; supports one-click server configuration cloning (Duplicate Server) with sanitized credentials. Each server can have up to 10 normalized tags; the list supports instant search by name, host, or username, tag filtering, and responsive pagination (9 cards per page on desktop, 6 on tablets, 3 on mobile).
-- **Custom Command Snippets**: Signed-in users can save frequently used commands under a name and reuse them via server-side search. Supports `{{var}}` dynamic parameter placeholders, automatically prompting a dialog to input and substitute parameters upon execution or filling. The snippet list supports real-time case-insensitive fuzzy filtering, and cards provide one-click copying of commands to the clipboard. Snippets are stored in `UserDBDO` with per-`user_id` row-level isolation (name ≤50, command ≤2000, ≤100 per user); anonymous users fall back to local `localStorage`. Reachable from the toolbar on desktop and mobile, and hidden inside one-time share sessions.
-- **Automatic Server OS Detection**: When a signed-in user first connects to a saved server without an OS record, CloudSSH uses a separate SSH exec channel after the terminal is ready to read `/etc/os-release` or `uname`, then shows the corresponding system icon on the server card. Detection runs in the background without blocking the terminal. Only recognized results are saved; unknown results are retried naturally on the next connection, and changing the host or port clears stale results. Anonymous connections do not run this check. The read-only command may appear in the target server's SSH audit logs.
-- **Private IP Display and Quick Copy**: Valid IPv4 and IPv6 addresses are visually masked in the saved-server list and connection status bar to reduce accidental disclosure in demos or screenshots. The complete connection address remains available through mouse or keyboard copy. Hostnames remain unchanged; visual masking is not encryption or access control.
-- **Single-Page Multi-Tab Session**: Switch between multiple independent SSH terminal and SFTP instances within a single browser tab, with isolated sandbox environments. Tabs support double-click inline renaming (Enter to save, Esc or empty input to cancel and restore original name, synchronized immediately to the header), plus a right-click context menu (rename tab, duplicate session to new tab, close other tabs, close tab). While on the server list or anonymous connection page, a toolbar/form button returns you to an established SSH session in one click, and pressing `Esc` does the same when the terminal is hidden; the button appears and hides along with the tab count.
-- **Secure Connection History**: Saves last 5 connection records locally. Credentials (passwords/private keys) can be client-side encrypted using locally derived AES-256-GCM keys.
-- **Dual-Segment Latency & Colo Display**: Instantly and periodically monitor WebSocket RTT (client to CF), physical latency (CF to SSH host), and the current Cloudflare datacenter code (e.g. `CF-LAX`) on the status bar, with green, yellow, and red indicators for network quality.
-- **Smart Region Scheduling (locationHint)**: Queries IPinfo when a direct server is saved, persists the inferred Durable Object region, and reuses it on connection without another runtime geo lookup. With SSH jumps, only the outermost entry reached directly by Cloudflare is inferred; downstream private servers do not trigger a lookup and inherit placement from that entry. Failures fall back to Cloudflare's default placement, and users may manually override direct-entry regions. _Note: automatic inference sends the direct entry's host information to the third-party IPinfo service. locationHint is a Cloudflare best-effort feature and may fall back to a nearby region when capacity is unavailable._
-- **In-Terminal Text Search & Shortcuts**: Real-time log search support via `Ctrl+Shift+F` (or `Cmd+F` on macOS); clear terminal screen and scrollback buffer via `Cmd+K` (macOS) / `Ctrl+Shift+K` (Win/Linux) without conflicting with shell-native `Ctrl+K`.
-- **Terminal Log Export**: Download the entire screen buffer of the active terminal session as a `.txt` file with a single click on the header download button, avoiding browser freezes when selecting long logs.
-- **AI Agent Assistant**: Built-in AI Agent sidebar with BYOK (Bring Your Own Key) support for OpenAI-compatible APIs (e.g., DeepSeek). Above the input box, Quick Prompt Chips provide pre-built ops diagnostics (Analyze Error, System Load, Network Ports, Docker Status) to populate structured prompts with auto-focus. Provides 8 specialized operations tools: execute commands, read terminal context, detect server environment, list processes, manage systemctl services, manage Docker containers, user confirmation, and structured report output. Selecting terminal text exposes an “Ask AI assistant” action that attaches the complete selection to the current tab's composer instead of sending it immediately. The attachment shows its source and size, can be expanded, replaced, or removed, and is sent only after the user adds a question. Terminal selections are explicitly treated as untrusted analysis data—not action authorization—and cannot override user instructions. Agent code blocks support one-click copy, while safe single-line Shell commands can be filled into the active terminal without being executed automatically. Supports LLM streaming output (character-by-character display). Dangerous commands are automatically blocked or require confirmation in a safe, reject-by-default dialog. **Thinking Process Container**: During multi-step tasks, displays the latest 1-2 commands in real-time, auto-collapses with total step count after completion, expands to show full execution history.
-- **Quality Gates**: Before deploying either `test` or `main`, GitHub Actions performs frozen-lockfile installation, Worker/frontend type checking, unit and integration tests, reproducible frontend builds, Playwright browser E2E, and axe accessibility regression. Any failure blocks deployment.
+<details>
+<summary><b>Click to expand full feature list (SSH Stack, SFTP, RDP, AI Assistant & MCP)</b></summary>
+
+### SSH Protocol & Connectivity
+
+- **Pure TypeScript SSH-2.0 Stack**: Zero external SSH libraries, built on Web Crypto APIs; handles coalesced `SSH_MSG_NEWKEYS` packets and lightweight servers such as Dropbear.
+- **Flexible Authentication**: Password (including explicit empty passwords), RFC 4252 §5.2 `none`, multi-round RFC 4256 `keyboard-interactive`, Ed25519 / ECDSA P-256/P-384/P-521 / RSA-SHA2 private keys, OpenSSH user certificates, and ephemeral Cloudflare SSH CA certificates under Access login.
+- **Multi-Hop Jump Chains**: Signed-in users can chain up to 3 saved servers over RFC 4254 `direct-tcpip` without remote `nc`/`socat`, with independent authentication and path-scoped TOFU fingerprints at each hop.
+- **Cloudflare Tunnel Intranet Access**: Connect directly to private hosts without public IPs or open ports over `cloudflared` WebSocket Carrier, with optional Zero Trust Service Tokens and seamless SSH/SFTP/Agent support.
+- **One-Time SSH Sharing**: Issue single-claim share links without exposing credentials, supporting terminal & SFTP access, ~60s device-bound drop recovery, instant revocation, and terminal-output/SFTP audit logs.
+- **Smart Placement & Network Telemetry**: IPv4/IPv6 dual stack, automatic IPinfo region inference for direct entries (`locationHint`, manually overridable; downstream jump hosts never leak private addresses), split browser-Worker / Worker-SSH latency indicators, and automatic OS icon detection for saved servers.
+
+### Terminal, File Management & Mobile UX
+
+- **Fast Terminal & Ergonomics**: xterm.js with WebGL acceleration and bounded output backpressure, `Ctrl/Cmd+Shift+F` search, `Cmd/Ctrl+Shift+K` clear, one-click `.txt` log export, foreground OSC 52 copy & mouse selection auto-copy, and masked IP display with one-click full-address copy.
+- **Single-Page Multi-Tab Sessions**: Run isolated SSH/SFTP sessions side by side with inline double-click tab renaming, right-click context menu (rename, duplicate, close others, close tab), and `Esc` or button return from the server list.
+- **SFTP Graphical File Manager & Online Editor**: Runs concurrently over SFTP v3 with breadcrumb path navigation, bidirectional sorting (directories pinned first), single / `Cmd` / `Shift` / select-all multi-select, batch downloads and recursive deletion, on-demand symlink resolution, new blank file creation, and upload resume. Includes a CodeMirror editor (≤2MB text, UTF-8 saveable / GB18030 read-only, BOM/EOL preservation, remote-change conflict check, and wrap toggle).
+- **Native `trzsz` Transfers**: Built-in `trz` / `tsz` command support and drag-and-drop uploads, compatible with `tmux`.
+- **Touch & Mobile Refinements**: On-screen keyboard and safe-area layout, shortcut modifier bar, dedicated touch selection handles with edge scrolling, per-device 12–18px / Auto font sizing, manual paste dialog (up to 65,536 chars), confirmation before interrupting active transfers, and foreground WebSocket heartbeat recovery; see [mobile interaction notes](docs/mobile-ux.md).
+
+### UI, Themes & Localization
+
+- **Theme V4 & Liquid Glass Controls**: Built-in Standard Dark, Standard Light, Cyberpunk, and Liquid Glass themes, liquid segmented drawer switches with spring-driven sliders, `prefers-reduced-motion` support, and unified `:focus-visible` focus rings.
+- **Custom Theme Library & Editor**: Store up to 20 custom themes (cloud-synced for signed-in users, local for anonymous users) alongside the companion [GitHub Pages theme editor](https://newbietan.github.io/CloudSSH/theme-editor/) with live previews and JSON export.
+- **Self-Hosted Fonts, i18n & Responsive Forms**: Bundles Material Symbols Outlined and JetBrains Mono locally without Google Fonts ([docs/local-fonts.md](docs/local-fonts.md)); supports Simplified Chinese, Traditional Chinese, and English; unifies saved SSH and Windows cards under tag filtering, search, sorting, and responsive pagination (6 on desktop/tablet, 3 on mobile), plus optional AES-256-GCM local history for the last 5 anonymous connections.
+
+### Windows Remote Desktop (Built-In)
+
+- **Built-In Multi-Route Access**: Available over HTTPS for all signed-in accounts with no feature toggle. Supports **Connector (direct WebRTC)**, **Public IPv4/IPv6/DDNS + Port (default 3389)**, and **Cloudflare Tunnel**, silently falling back to the configured relay if pre-sign-in direct setup fails.
+- **Protocol Compatibility & Trust**: Bundled FreeRDP 3.33.1 WASM enforces TLS + NLA and includes compatibility fixes for Windows Server 2025 (TLS 1.3 `psk_key_exchange_modes`) and MS-NLMP NTLMv2 responses; verifies leaf SHA-256 fingerprints on first launch and supports in-place **Update fingerprint and connect** without deleting devices or relinking connectors.
+- **Display & Diagnostics**: Toolbar latency breakdown (WebRTC link RTT / channel peak / browser read backlog / Windows RDP RTT), scaled full screen with optional dynamic resolution (DISP), and pre-first-frame diagnostics. See [RDP setup and limits](docs/rdp.md) and [Windows connector guide](docs/rdp-peer.md).
+
+### Snippets, AI Assistant & External MCP
+
+- **Slide-Over Command Snippets**: Non-blocking drawer with category chips, fuzzy search, `{{var}}` placeholder prompts, and one-click copy/fill/run (per-user isolated up to 100 snippets; local fallback when anonymous).
+- **Built-In AI Operations Assistant**: BYOK standard stateless Responses API (`store:false`) with 10 tools (explicit confirmation for risky commands), terminal selection attachments, automatic context summaries/budgets, direct reuse of saved knowledge and credentials, and UserDBDO Alarm-backed background work-log distillation ([docs/agent-context-memory.md](docs/agent-context-memory.md)).
+- **External AI Assistants (MCP)**: Generate one permanent per-account configuration with manual key rotation (old keys invalidate immediately), per-server `read` / `write` / `exec` / `context` grants, Cloudflare Access Service Token support, grouped activity logs, and bounded headless execution ([docs/mcp.md](docs/mcp.md)).
+
+</details>
 
 <a id="architecture"></a>
 
@@ -124,31 +151,46 @@ flowchart TB
         SFTP["SFTP File Manager"]
         Agent["AI Agent Assistant"]
         Trzsz["trzsz File Transfer"]
+        RDP["FreeRDP / WASM (loaded on demand)"]
     end
 
     subgraph "Cloudflare Edge Network"
         Worker["Worker<br/>Routing + API"]
         SSH_DO["SSHSessionDO<br/>SSH Session Management"]
-        User_DO["UserDBDO<br/>User Data Management"]
+        User_DO["UserDBDO<br/>Users / Snippets / Memory / Devices"]
         Share_DO["SSHShareDO<br/>Share Capability + Audit"]
-        AgentCore["AgentCore<br/>AI Control Loop"]
+        MCP_DO["MCPExecutionDO<br/>Headless SSH/SFTP"]
+        RdpAuth_DO["RdpAuthorityDO<br/>RDP Device Signing Root"]
+        AgentCore["AgentCore<br/>AI Control Loop + Context"]
     end
 
     subgraph "Target Server"
-        SSH["SSH Server<br/>(OpenSSH/Dropbear)"]
+        SSH["SSH Server (OpenSSH / Dropbear)"]
+        Windows["Windows Remote Desktop (NLA)"]
     end
 
     UI <-->|"WebSocket<br/>Terminal I/O"| Worker
     SFTP <-->|"WebSocket<br/>SFTP Data"| Worker
-    Agent <-->|"WebSocket<br/>Agent Messages"| Worker
+    Agent <-->|"WebSocket<br/>Agent / Memory"| Worker
     Trzsz <-->|"trzsz Protocol"| UI
     Worker <-->|"WebSocket"| SSH_DO
     Worker <-->|"Internal API"| User_DO
-    Worker <-->|"Claim / Revoke / Read Audit"| Share_DO
-    SSH_DO -->|"Lifecycle / SFTP / Terminal Output"| Share_DO
-    SSH_DO <-->|"TCP Socket<br/>@cloudflare/sockets"| SSH
+    Worker <-->|"Claim / Revoke / Audit"| Share_DO
+    Worker <-->|"Device Auth / Verify"| RdpAuth_DO
+    SSH_DO -->|"Lifecycle / SFTP / Output"| Share_DO
+    SSH_DO <-->|"TCP / SSH Tunnel"| SSH
+    Client["External MCP Client"] <-->|"HTTPS /mcp"| Worker
+    Worker <--> MCP_DO
+    MCP_DO <-->|"SSH"| SSH
+    RDP <-->|"Auth / Signaling, Relay on Fallback"| Worker
+    Worker <-->|"Fallback Relay: TCP or Tunnel"| Windows
+    RDP <-->|"Direct WebRTC"| Connector["Resident Windows Connector"]
+    Connector <-->|"Local RDP"| Windows
+    Connector <-->|"Standby / Signaling"| Worker
     SSH_DO <-->|"Exec Channel"| AgentCore
+    AgentCore <-->|"Work Logs & Knowledge"| User_DO
     AgentCore <-->|"LLM API"| External["External LLM Service"]
+    User_DO <-->|"Alarm Distillation"| External
 ```
 
 <a id="quick-start"></a>
@@ -158,142 +200,187 @@ flowchart TB
 ### Prerequisites
 
 - A Cloudflare account.
-- Cloudflare Workers Free Plan enabled (required for TCP Sockets and Durable Objects features).
+- A Workers deployment supporting outbound TCP sockets and SQLite-backed Durable Objects; see [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).
 
-### Steps
-
-#### Method 1: Deploy via GitHub Integration (Recommended)
+### Recommended: Deploy via GitHub Integration
 
 <div align="center">
   <a href="https://dash.cloudflare.com/?url=https://github.com/newbietan/CloudSSH">
     <img src="https://img.shields.io/badge/Deploy_to_Cloudflare-FF6633?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Deploy to Cloudflare">
   </a>
-  <p>Click the button to jump to the Cloudflare console — authorize your GitHub account and deploy automatically, no local environment required</p>
+  <p>Click the button to jump to the Cloudflare console, authorize your GitHub account, and deploy automatically</p>
 </div>
 
 1. **Fork this repository** to your GitHub account.
-2. **Create Worker App**: Log in to Cloudflare, go to Workers & Pages, click Create Application, connect your GitHub account, and select the forked repository.
-3. **Build Command**: During deployment settings, enter `pnpm run build:frontend` as the Build command, then save and deploy.
-4. **Access the App**: After successful deployment, access via the default domain `https://cloudssh.<your-subdomain>.workers.dev`.
-5. **Bind Custom Domain** (Optional): Go to Worker Settings → Domains & Routes → Add, enter your domain and confirm.
+2. **Create a Worker App** in Cloudflare Workers & Pages and link your forked GitHub repository.
+3. **Build Command**: Set the build command to `pnpm run build:frontend`, then save and deploy.
+4. **Access & Custom Domain**: Access the site at `https://cloudssh.<your-subdomain>.workers.dev` or bind a custom domain under **Settings → Domains & Routes**.
 
-> **Note**: To deploy a test environment, repeat the above steps on the `test` branch to create a separate Worker (e.g., `cloudssh-test`). The Durable Objects data between both environments is completely isolated.
+To skip Cloudflare Git builds based on modified paths, configure **Settings → Build → Build watch paths** ([official docs](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/)); this operates independently of GitHub Actions `paths-ignore`.
 
-##### Optional: Automatically Sync Upstream Releases
+#### Update Notices
 
-A fork can use the built-in `Sync upstream` GitHub Actions workflow to periodically synchronize the latest `main` branch from this project into its own `main` branch. This feature is **disabled by default**. Once enabled, it checks daily at 04:20 Asia/Shanghai; branch updates created by a successful sync are automatically built and deployed by Cloudflare Git integration, so no additional deployment toggle is required.
+CloudSSH checks the official `main` branch in the background for newer stable releases and shows a dismissible notice linking to the changelog. Deployers decide when to sync and redeploy; active sessions are never interrupted or auto-reloaded.
 
-1. Make sure the Cloudflare Worker is connected to your fork, its Production branch is set to `main`, and automatic builds are enabled.
-2. Open the fork's **Actions** page and enable workflows. If an existing fork does not yet contain `Sync upstream`, first use GitHub's **Sync fork** feature once to obtain the workflow.
-3. Go to **Settings → Secrets and variables → Actions → Variables** and create a Repository variable:
-   - Name: `AUTO_SYNC_UPSTREAM`
-   - Value: `true`
-4. To sync immediately, open **Actions → Sync upstream → Run workflow**. Manual runs do not require the variable above.
+<a id="sync-upstream"></a>
 
-> **Sync behavior**: The workflow uses GitHub's fork synchronization API, requires no PAT, and never force-overwrites the branch. If your `main` branch cannot be merged with upstream automatically, the job fails while preserving the existing code and the conflict must be resolved manually. Avoid editing the deployment `main` branch directly, and keep domains, secrets, and environment variables in the Cloudflare Dashboard.
+#### Optional: Automatically Sync Upstream
+
+Forks can run the included `Sync upstream` workflow to mirror upstream `main` and trigger Cloudflare Git auto-deployment. **Manual sync requires no variable; scheduled sync is off by default** and runs daily at 04:20 Asia/Shanghai when enabled:
+
+1. Ensure Cloudflare builds from your fork's `main` branch with automatic builds enabled.
+2. Enable **Actions** on your fork (if an older fork lacks `Sync upstream`, run GitHub's **Sync fork** once first).
+3. **On-demand sync**: Run **Actions → Sync upstream → Run workflow** on `main`.
+4. **Scheduled sync (optional)**: Add repository variable `AUTO_SYNC_UPSTREAM=true` under **Settings → Secrets and variables → Actions → Variables** (remove or set `false` to disable). If upstream workflow files themselves change, sync once manually via GitHub.
 
 #### Configurable Environment Variables
 
-All optional features are controlled by Worker environment variables set in the Cloudflare Dashboard under Settings → Variables and Secrets (sensitive ones should use the **Secret** type) and applied on the next redeploy:
+Configure only what your deployment uses. One-time SSH sharing and Windows Remote Desktop are built in, and SSH host-key verification cannot be disabled.
 
-| Environment Variable | Required | Description |
+<details>
+<summary><b>Worker environment variables & upgrade notes</b></summary>
+
+Defaults are defined in [wrangler.toml](wrangler.toml). Pairs show **production / test**; dashes mean unset.
+
+| Variable | Default | Purpose & When to Set |
 | --- | --- | --- |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Required for GitHub login | GitHub OAuth application credentials |
-| `BASE_URL` | Required for GitHub login | OAuth callback URL; must match your deployed domain |
-| `GITHUB_ALLOWED_USER_IDS` | Optional | Comma-separated GitHub **numeric user IDs** allowed to sign in; omitted = unrestricted, an empty or malformed value fails closed |
-| `REQUIRE_GITHUB_AUTH` | Optional | Set to `true` to disable anonymous SSH and require a valid GitHub session for every connection |
-| `ENABLE_SSH_SHARING` | Optional | Set to `true` to enable one-time SSH sharing (disabled by default) |
-| `TURNSTILE_SECRET` / `TURNSTILE_SITEKEY` | Optional | Cloudflare Turnstile human-verification keys |
-| `STRICT_HOST_KEY_VERIFY` | Optional | Host-key signature verification: set to `false` to skip verification failures (default `true`, fails closed) |
-| `DEBUG_MODE` | Optional | Set to `true` to output debug information (`wrangler.toml` defaults to `false`) |
+| `IDLE_TIMEOUT` | `30m` | Disconnect idle sessions (`30m`, `1h`, or seconds; `0` disables; passive output does not reset). |
+| `REQUIRE_AUTH` | `false` / `true` | Require sign-in for ordinary SSH (GitHub, Admin Password, or Access; shares stay separate). |
+| `GITHUB_CLIENT_ID` | — | Public GitHub OAuth app ID (GitHub sign-in mode only). |
+| `GITHUB_CLIENT_SECRET` | — | GitHub OAuth secret (store as a **Secret**). |
+| `BASE_URL` | Request origin | Optional fixed origin for GitHub OAuth callback `/api/auth/callback`. |
+| `GITHUB_ALLOWED_USER_IDS` | — | Comma-separated numeric GitHub IDs; unset allows all, empty/malformed denies all GitHub logins. |
+| `ADMIN_PASSWORD_HASH` | — | Single-admin password verifier (**Secret**), generated at `#password-setup` or `pnpm run hash-password`. Highest priority. |
+| `CF_ACCESS` | Runtime detection | Set `true` to enforce Access mode (requires edge policy; denies login without native identity). |
+| `TURNSTILE_SITEKEY` | — | Public Turnstile site key (pair with secret below). |
+| `TURNSTILE_SECRET` | — | Server-side Turnstile **Secret**. |
+| `DEBUG_MODE` | `false` / `true` | Enables extra troubleshooting diagnostics; keep off in normal production. |
 
-> **Note**: For local CLI deployment or debugging the Worker, see the Local Development section under Development below.
+Store sensitive credentials under **Settings → Variables and Secrets → Secret** so deployments do not overwrite them. Durable Object bindings and migrations are already configured in `wrangler.toml`.
 
-#### Optional: Configure Turnstile Human Verification
+**Upgrading an existing deployment**:
+- `REQUIRE_GITHUB_AUTH` has been renamed to `REQUIRE_AUTH`. Set `REQUIRE_AUTH = "true"` before upgrading if your production instance requires login.
+- `ENABLE_RDP`, `MAX_CONNECTIONS`, `ENABLE_SSH_SHARING`, `STRICT_HOST_KEY_VERIFY`, and `CF_ACCESS_TEAM_NAME` have been removed. Old `false` values no longer disable sharing/RDP or bypass host-key checks; enter the SSH CA team name directly in the UI form (existing saved values stay intact).
 
-To prevent malicious bot abuse, it is recommended to enable Cloudflare Turnstile verification:
+</details>
 
-1. **Create Turnstile Widget**: Log in to [Cloudflare Dashboard](https://dash.cloudflare.com/), go to the Turnstile page and create a new Widget.
-2. **Get Keys**: After creation, you will receive a **Site Key** (public) and a **Secret Key** (private).
-3. **Configure Environment Variables**: In the Cloudflare Dashboard Workers settings, go to "Settings" → "Variables and Secrets", add the following environment variables:
-   - `TURNSTILE_SECRET` = your Secret Key
-   - `TURNSTILE_SITEKEY` = your Site Key
-4. **Redeploy**: Run the deployment command to apply the configuration.
+#### Authentication & Verification Options
 
-> **Environment Variable Type Recommendation**: It is recommended to set all environment variables as **Secret** type. Secrets are stored in Cloudflare's encrypted storage, separate from code deployments, and will not be overwritten or lost during redeployments. When adding variables in the Dashboard, simply select the "Secret" type.
+Mode priority when multiple settings coexist: **`ADMIN_PASSWORD_HASH` (Password) > `CF_ACCESS` / Native Access > `GitHub OAuth` > Anonymous**.
 
-> **Note**: Turnstile verification is session-level. After verification, all features are available for the current session. Closing the browser will require re-verification.
+##### Optional: Enable Cloudflare Zero Trust Access Login
 
-#### Optional: Configure GitHub OAuth Login & Server Management
+1. Configure an Access policy in the Worker's **Access** tab or a **Self-hosted** application in **Zero Trust → Access → Applications** covering the main pages, `/api/*`, and WebSocket routes, and protect/disable unused endpoints such as `workers.dev`.
+2. Allow trusted emails or domains. CloudSSH reads verified identity from `ctx.access.getIdentity()` and isolates accounts by email; Sign Out redirects to `/cdn-cgi/access/logout`.
+3. Existing working Worker-panel deployments need no migration; if pages load while SSH returns 403, verify the effective policy, WebSocket hostname/path, and Origin (`CF_ACCESS=true` enforces mode gating without creating an edge policy).
 
-With GitHub OAuth enabled, users can log in with their GitHub account and save/manage their frequently used SSH servers in a personal dashboard for one-click connections. When not configured, this feature is automatically hidden and does not affect the anonymous SSH connection functionality.
+##### Optional: Enable Single-Admin Password Sign-In (Alternative to GitHub OAuth)
 
-1. **Create a GitHub OAuth App**:
-   - Go to GitHub → Settings → Developer settings → OAuth Apps → [New OAuth App](https://github.com/settings/applications/new)
-   - **Application name**: `CloudSSH` (customizable)
-   - **Homepage URL**: `https://your-domain.com` (your deployed domain)
-   - **Authorization callback URL**: `https://your-domain.com/api/auth/callback`
-   - After creation, note the **Client ID**, then click **Generate a new client secret** to get the **Client Secret** (shown only once, save it immediately)
+Admits one local administrator account with browser-side PBKDF2 stretching (passwords never leave the browser):
 
-2. **Configure Environment Variables**: In the Cloudflare Dashboard Workers settings, go to "Settings" → "Variables and Secrets", add the following environment variables:
-   - `GITHUB_CLIENT_ID` = your Client ID
-   - `BASE_URL` = `https://your-domain.com` (your deployed domain)
-   - `GITHUB_CLIENT_SECRET` = your Client Secret
+1. Open **Admin password sign-in setup** in the auth footer (or `https://your-domain/#password-setup` if GitHub login is already configured), enter a ≥10-character password, and copy the generated hash.
+2. Add `ADMIN_PASSWORD_HASH` as a **Secret** in Worker settings and save.
+3. Reload and sign in with **Admin Login**. Replacing the hash rotates the password and invalidates prior sessions; deleting it returns to the next available mode without merging data.
 
-   The following two independent settings are optional:
+##### Optional: Configure Turnstile Human Verification
 
-   - `GITHUB_ALLOWED_USER_IDS`: Comma-separated GitHub **numeric user IDs** allowed to sign in, for example `83105156,6236783`. When omitted, every GitHub account may sign in. An empty or malformed configured value fails closed and denies every GitHub sign-in.
-   - `REQUIRE_GITHUB_AUTH`: Set to `true` to disable anonymous SSH and require a valid GitHub session for every SSH WebSocket. When omitted or set to `false`, anonymous connections remain available.
-   - `ENABLE_SSH_SHARING`: Set to `true` to let signed-in users create one-time links for saved servers. It is disabled by default. Enabling it explicitly permits a bearer of the share capability to open an audited SSH session without signing in to GitHub.
+Create a widget in [Cloudflare Dashboard](https://dash.cloudflare.com/) → Turnstile, add `TURNSTILE_SITEKEY` and `TURNSTILE_SECRET` (as a Secret) to your Worker, and redeploy.
 
-   **Find a GitHub numeric user ID**:
+##### Optional: Configure GitHub OAuth Login & Server Management
 
-   - Open `https://api.github.com/users/octocat` in a browser (replace `octocat` with the actual username) and read the `id` field in the returned JSON. For example, `"id": 583231` means the numeric user ID is `583231`.
-   - Or run:
+1. Create an OAuth App in GitHub **Settings → Developer settings → OAuth Apps → [New OAuth App](https://github.com/settings/applications/new)** with callback `https://your-domain.com/api/auth/callback`.
+2. Add `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (Secret), and optionally `BASE_URL`, `GITHUB_ALLOWED_USER_IDS` (`curl -s https://api.github.com/users/<username> | jq '.id'`), and `REQUIRE_AUTH=true`:
 
-     ```bash
-     curl -s https://api.github.com/users/octocat | jq '.id'
-     ```
+| Configuration | GitHub Sign-In | Anonymous SSH |
+| --- | --- | --- |
+| Neither setting | All GitHub users | Allowed |
+| `GITHUB_ALLOWED_USER_IDS` only | Allowlisted users only | Allowed |
+| `REQUIRE_AUTH=true` only | All GitHub users | Disabled |
+| Both settings | Allowlisted users only | Disabled (private-instance mode) |
 
-   Use `id`, not the username or `node_id`. The numeric ID does not change when the username changes; separate multiple IDs with commas.
+<a id="usage-guide"></a>
 
-| Configuration                   | GitHub sign-in         | Anonymous SSH                    |
-| ---------------                 | ----------------       | ---------------                  |
-| Neither setting                 | All GitHub users       | Allowed                          |
-| `GITHUB_ALLOWED_USER_IDS` only  | Allowlisted users only | Allowed                          |
-| `REQUIRE_GITHUB_AUTH=true` only | All GitHub users       | Disabled                         |
-| Both settings                   | Allowlisted users only | Disabled (private-instance mode) |
+## Usage Guide
 
-1. **Redeploy**: Save the variables and redeploy the existing Worker. The Durable Object migration in the repository initializes the required classes and database; deleting the existing Worker is not required.
+<a id="windows-rdp"></a>
 
-> **Environment Variable Type Recommendation**: `GITHUB_CLIENT_SECRET` must use the **Secret** type. `GITHUB_ALLOWED_USER_IDS` and `REQUIRE_GITHUB_AUTH` contain no credentials and may use plain-text variables. Secrets are stored in Cloudflare's encrypted storage, separate from code deployments, and will not be overwritten or lost during redeployments.
+### Windows Remote Desktop
 
-> **Access Policy Note**: After `GITHUB_ALLOWED_USER_IDS` changes, existing sessions are checked again and become invalid on their next request; already established SSH WebSockets are not terminated. `REQUIRE_GITHUB_AUTH=true` depends on GitHub OAuth, so configure the Client ID, Client Secret, and `BASE_URL` together.
+Built in over HTTPS for all signed-in accounts, supporting **Windows Server 2025 / 2022 / Windows 11** with RDP and NLA enabled (no anonymous or one-time share access):
 
-##### Using One-Time SSH Sharing
+1. **Add device**: Choose **Add Server → Windows Server**. The default **Connector** route needs no public IP or inbound port; to add or use a relay route, enter a public IPv4/IPv6/hostname (including DDNS) + TCP port (default `3389`) or a Cloudflare Tunnel hostname, along with Windows username (default `Administrator`), password, and optional domain.
+2. **Link the connector (recommended)**: Click **Download and link this device**, extract the [device-specific ZIP](docs/rdp-peer.md) completely on the target Windows PC, and run the installer. The service links automatically with no binding code or Worker secret.
+3. **Open desktop & trust certificates**: Direct WebRTC runs first and silently falls back to the configured relay if pre-sign-in setup fails. Verify the Windows leaf certificate SHA-256 on first connect; for planned rotations, verify independently and click **Update fingerprint and connect** without deleting the device or relinking. **Back** disconnects without signing out of Windows; full screen supports scaled fit and dynamic resolution (DISP), with toolbar latency breakdown and pre-first-frame diagnostics. See [docs/rdp.md](docs/rdp.md) and [docs/rdp-peer.md](docs/rdp-peer.md).
 
-1. Configure GitHub OAuth, set `ENABLE_SSH_SHARING=true` on the Worker, and redeploy.
-2. Connect normally to the target and every jump host first so all route-scoped host fingerprints are trusted.
-3. Select Share on the server card, then choose a claim window (5/15/30/60 minutes) and maximum session duration (15/30/60/120 minutes).
-4. Copy the generated link immediately and send it through a trusted channel. CloudSSH does not retain the plaintext capability, so the same link cannot be displayed again.
-5. The recipient opens the link and accepts terminal-output and SFTP recording before claiming it. A link can be claimed once; refresh, disconnect, or tab closure cannot reconnect it.
-6. The owner can reopen Share management to inspect status and audit records or revoke a pending/live share. Revoking a live share closes both terminal and SFTP.
+### Connecting via Cloudflare Tunnel
+
+Access private LAN or homelab machines without public IPs or port forwarding:
+
+1. Run `cloudflared` on your internal server and point a public hostname to your local SSH port (e.g., `service: ssh://localhost:22`).
+2. Switch **Network Connection** to **Cloudflare Tunnel**, enter the hostname, select a nearby region to minimize cross-ocean routing, and optionally add a Zero Trust Service Token (Client ID / Client Secret).
+3. Terminal, SFTP, and AI Agent share the tunnel seamlessly (`CF-*` codes indicate the Cloudflare PoP, not handshake latency).
+
+### Using SSH Jump Hosts
+
+Signed-in users can chain saved servers across any login provider:
+
+1. Save the outermost public bastion A, then save internal target B with A selected as its **Jump host** (up to 3 jump hops supported, e.g., C → A → B).
+2. All hops must belong to the same account with no cycles, and referenced bastions cannot be deleted. SSRF checks, DO placement, and third-party IPinfo lookup apply only to the outermost entry; downstream private addresses never leave the chain, and TOFU host keys are isolated per full route.
+
+### Using One-Time SSH Sharing
+
+1. Connect normally to the target and every jump hop first so all route-scoped fingerprints are trusted, then click **Share** on the card to set the claim window, session duration, and audit retention (default 90 days).
+2. Copy and deliver the generated link immediately (the plaintext token is never shown again). Claims work once; a bound browser can resume within ~60s across brief drops, while expiry or owner revocation closes both terminal and SFTP immediately.
 
 > [!WARNING]
-> Although the capability contains no SSH metadata, possession grants a full Shell and SFTP session using the owner's saved credential, so protect it like a temporary password. Sharing requires trusted fingerprints for the complete route and stops on fingerprint changes or `keyboard-interactive`/MFA challenges. Audit stores server PTY output rather than raw keyboard input: it usually shows shell-echoed commands but cannot prove every command executed with echo disabled, inside scripts, or through encoded input. Do not treat it as host-level enhanced auditing. A session is closed if its 5 MiB recording limit is reached or audit writes fail.
+> Treat share links like temporary passwords: holders receive full Shell and SFTP access using the owner's saved credentials. Shares stop on host-key changes or `keyboard-interactive`/MFA prompts. Audit logs capture server PTY output (not raw keystrokes) up to 5 MiB or 5,000 events—do not treat them as host-level OS auditing.
 
-> **Note**: Server credentials (passwords/private keys) are encrypted with AES-256-GCM in each user's UserDBDO SQLite database. The current encryption key is generated on first use and stored in the same Durable Object database as the ciphertext. For a saved-server connection, the browser never receives the plaintext credential; the server side transfers it internally through a one-time connection token.
+### Configure a Target Server for Cloudflare SSH CA
 
-##### Using SSH Jump Hosts
+Available under **Cloudflare Access** login only: the browser generates an ephemeral ECDSA P-256 keypair in memory and requests a short-lived certificate from the Access application protecting CloudSSH (unsupported for jump hosts or shares). On Linux OpenSSH (replace `<UNIX_USER>` and `<EMAIL_PREFIX>`):
 
-Jump hosts require no additional environment variables, but GitHub OAuth and saved servers must be enabled:
+1. **Get CA public key**: In [Zero Trust](https://one.dash.cloudflare.com/) → **Access controls → Service credentials → SSH → Add a certificate**, select the Access app protecting your **CloudSSH site** (not Infrastructure mode), copy the full **CA public key**, and restrict Access rules to trusted emails.
+2. **Trust the CA**: Keep an existing SSH session open, back up `sshd_config`, append the key to `/etc/ssh/cloudflare_ca.pub` (`root:root`, `644`, preserving existing CAs), and add in the global section before the first `Match`:
 
-1. Save the outermost public jump host A, which Cloudflare can reach directly.
-2. Save target B and select A in the **Jump host** field. B may use a private address that is reachable only from A.
-3. For a multi-hop path such as C → A → B, configure C as A's jump host, then configure A as B's jump host. CloudSSH resolves the relation recursively and permits at most 3 jump hosts.
-4. Connect to B from the server list. Terminal, SFTP, and AI Agent channels open only on final target B; a failure at any hop closes or rebuilds the complete chain.
+   ```text
+   PubkeyAuthentication yes
+   TrustedUserCAKeys /etc/ssh/cloudflare_ca.pub
+   ```
 
-Every server in a jump relation must belong to the same GitHub user. Self-references and cycles are rejected, and a jump host cannot be deleted while another server references it. Public-address SSRF checks and Durable Object region placement use the outermost address reached directly by Cloudflare. Only that entry runs automatic region inference; selecting a jump host disables the downstream server's region option and does not send its private host information to IPinfo. Private targets are accepted only inside a server-resolved saved chain, and anonymous clients cannot submit jump configuration. TOFU host-key verification runs at every hop, with private target records scoped by the complete jump path.
+3. **Map username (when different from email local-part)**: Append at the **end** of `/etc/ssh/sshd_config`:
+
+   ```text
+   Match User <UNIX_USER>
+       AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+   ```
+
+   ```bash
+   sudo install -d -o root -g root -m 755 /etc/ssh/auth_principals
+   sudoedit /etc/ssh/auth_principals/<UNIX_USER> # one <EMAIL_PREFIX> per line, keep existing lines
+   sudo chown root:root /etc/ssh/auth_principals/<UNIX_USER> && sudo chmod 644 /etc/ssh/auth_principals/<UNIX_USER>
+   ```
+
+4. **Verify & reload**: Run `sudo sshd -t` and `sudo sshd -T -C user=<UNIX_USER> | grep -Ei 'pubkeyauthentication|trustedusercakeys|authorizedprincipalsfile|authorizedprincipalscommand'`, then `sudo systemctl reload ssh` (`sshd` on RHEL/CentOS). In CloudSSH, enter `<UNIX_USER>` and your Zero Trust team name (without `.cloudflareaccess.com`).
+
+<details>
+<summary><b>Prompt for an AI assistant</b></summary>
+
+```text
+Help configure Cloudflare SSH CA on Linux OpenSSH for one existing Unix account. First ask for the Unix username, Access email local-part, and the complete public-key line of the CA associated with the Access application protecting CloudSSH (not SSH with Access for Infrastructure). Never ask for a CA private key, JWT or Service Token.
+
+Keep the current session open. Inspect sshd_config, Include, Match, and effective sshd -T settings, then back up existing files before editing. Do not create users, change the port, disable existing login methods, or overwrite other CA keys/grants. Reuse the existing TrustedUserCAKeys file and add the key; otherwise use /etc/ssh/cloudflare_ca.pub (root:root, 644) and configure PubkeyAuthentication yes and TrustedUserCAKeys before the first Match.
+
+When the Unix username differs from the email prefix, reuse existing principal policy or append Match User <UNIX_USER> with AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u at the end of the main configuration. The authorization file contains one allowed email prefix per line; preserve existing entries. Directory mode 755, file mode 644, both root:root. Skip mapping if the username already matches and no other restriction applies. Never put a Match block before remaining global directives.
+
+Run sshd -t, then sshd -T -C user=<UNIX_USER> and review effective values. On validation failure, stop and restore this change. Only then reload with sshd -t && systemctl reload ssh (service sshd on RHEL/CentOS). Keep the original session until a new connection succeeds. Remind me to restrict Access policy to trusted emails, since identical prefixes on different domains cannot be distinguished by principal alone. Finally state the CloudSSH username, team name, and basic troubleshooting steps.
+```
+
+</details>
+
+### Configure AI Operations Assistant (Responses API)
+
+- Enter an HTTPS root URL supporting standard `/responses`, streaming events, and function calling (e.g., `https://api.openai.com/v1`), model name, and API key; endpoints supporting only `/v1/chat/completions` are not supported.
+- Changing the API URL requires re-entering the API key. All requests send `store:false` (verify your provider's retention policy separately). See [docs/agent-context-memory.md](docs/agent-context-memory.md).
 
 <a id="development"></a>
 
@@ -301,130 +388,56 @@ Every server in a jump relation must belong to the same GitHub user. Self-refere
 
 ### Project Structure
 
-This project uses pnpm monorepo workspace structure:
-
-```
+```text
 CloudSSH/
-├── src/                    # Backend source (Cloudflare Worker)
-│   ├── ssh/                # SSH protocol pure implementation layer
-│   └── worker/             # Worker entry and Durable Objects
-│       ├── agent/          # AI Agent control loop, tools, safety
-│       ├── dns-check.ts    # DNS-rebinding SSRF defense
-│       ├── ip-geo.ts       # IPinfo region inference → locationHint
-│       ├── share-audit-writer.ts # Share session audit event writer & debouncing
-│       ├── ssh-interactive-auth.ts # RFC 4256 interactive keyboard auth state machine
-│       └── ssh-detached-buffer.ts   # Detached session 128KB buffer queue
-├── frontend/               # Frontend source (independent workspace)
-│   └── src/                # TypeScript + xterm.js + trzsz
-│       ├── agent/          # AI assistant sidebar UI
-│       ├── i18n/           # Chinese/English strings and locale resolution
-│       ├── sftp-editor-session.ts # SFTP online editing coordinator
-│       ├── sftp-helpers.ts        # SFTP breadcrumb parsing and multi-key sorting
-│       └── snippet-variables.ts   # Command snippet parameter placeholders parsing & replacement
-├── docs/                   # GitHub Pages static assets
-│   └── theme-editor/       # Visual theme editor
-├── scripts/                # Build scripts
-├── tests/                  # Vitest unit/integration + Playwright E2E and axe regression (build/ e2e/ ssh/ worker/)
-├── .github/workflows/      # CI/CD workflows (deploy / github-pages / sync-upstream)
-├── biome.json              # Code formatting and lint conventions
-├── playwright.config.ts    # Browser E2E test configuration
-├── pnpm-workspace.yaml     # pnpm workspace configuration
-└── wrangler.toml           # Cloudflare deployment configuration
+├── src/                      # Shared modules & Cloudflare Worker source
+│   ├── ssh/                  # Pure TypeScript SSH-2.0 & SFTP v3 implementation
+│   ├── worker/               # Worker entry, 5 Durable Objects, Agent, MCP, and RDP relay/assets
+│   │   ├── agent/            # Responses client, tool execution, guardrails, and memory extraction
+│   │   └── rdp-client/       # FreeRDP WASM client and browser glue
+│   └── *-schema.ts           # Shared validation schemas across Worker and frontend
+├── frontend/                 # Frontend workspace (TypeScript + Vite + Tailwind + xterm.js + CodeMirror 6)
+│   └── src/                  # Terminal, SFTP, RDP workspace, themes, snippets/MCP UI, and i18n
+├── tools/rdp-peer/           # Resident Windows WebRTC connector (Go, separate release packaging)
+├── docs/                     # Feature guides & GitHub Pages theme editor assets
+├── scripts/                  # Build, HTML inlining, font subsetting, FreeRDP/connector, and release scripts
+├── tests/                    # Vitest unit/integration, Playwright E2E + axe, and tests/interop/ Go tooling
+├── .github/workflows/        # CI/CD (deploy / github-pages / ssh-interop / rdp-connector / sync-upstream)
+└── wrangler.toml             # Cloudflare Workers & Durable Objects configuration
 ```
 
 ### Local Development
 
-#### Environment Setup
+<details>
+<summary><b>Click to expand Local Development Guide (setup, commands, branching & CI)</b></summary>
 
-1. **Fork and Clone the Repository**
+1. **Clone & install** (CI pins Node.js 22 and `pnpm@11.8.0`):
 
    ```bash
    git clone https://github.com/<your-username>/CloudSSH.git
    cd CloudSSH
+   pnpm install --frozen-lockfile
    ```
 
-2. **Install Dependencies** (root and frontend separately)
+2. **Run locally**: `pnpm run dev` builds and inlines the frontend once and starts `http://localhost:8787`. For hot reload, run `pnpm --dir frontend run dev` in a second terminal (proxies `/api` to Wrangler). Authenticate with `pnpm exec wrangler login` before CLI deployments.
 
-   ```bash
-   pnpm install
-   cd frontend && pnpm install
-   ```
+| Command | Description |
+| --- | --- |
+| `pnpm run dev` | Build frontend + start local Wrangler dev server |
+| `pnpm run build:frontend` | Build and inline frontend into `src/worker/html.ts` (never edit manually) |
+| `pnpm run typecheck` | Type-check Worker and frontend TypeScript |
+| `pnpm test` | Run Vitest unit and integration tests |
+| `pnpm run test:e2e` | Run Chromium / mobile WebKit E2E and axe checks (`pnpm exec playwright install chromium webkit` on first run) |
+| `pnpm run test:interop` | Optional loopback OpenSSH and Go gateway tests ([tests/interop/README.md](tests/interop/README.md)) |
+| `pnpm run verify` | Full local gate: typecheck + tests + frontend build + browser E2E |
+| `pnpm run deploy:test` | Build and deploy to the isolated `cloudssh-test` environment |
 
-3. **Login to Cloudflare** (required on first run, credentials are cached afterward)
+#### Branching & CI Policy
 
-   ```bash
-   npx wrangler login
-   ```
+- **No feature branches**: Commit all development and documentation changes directly to `test` (`main` is protected for production).
+- **Official CI workflow**: Pushes to `test` run full validation and deploy to `cloudssh-test`. Production deployments on `main` verify exact tree parity with a passing full `test` push without rerunning tests, then realign `test` if untouched. PRs and manual runs never receive deployment secrets; forks deploy via Cloudflare Git integration and skip owner-restricted official workflows.
 
-   > **Note**: When using Wrangler Dev for local development, it connects to your Cloudflare account to access Durable Objects and TCP Sockets. Real SSH TCP traffic is forwarded through Cloudflare's infrastructure.
-
-4. **Configure GitHub Actions** (Optional, for automatic deployment)
-
-   If you want to deploy to your own Cloudflare account via GitHub Actions, modify the repository owner in `.github/workflows/deploy.yml`:
-
-   ```yaml
-   if: github.repository_owner == 'your-github-username'
-   ```
-
-   Also configure the following Secrets in your repository Settings → Secrets and variables → Actions:
-   - `CLOUDFLARE_API_TOKEN`: Your Cloudflare API Token
-   - `CLOUDFLARE_ACCOUNT_ID`: Your Cloudflare Account ID
-
-#### Start Development Server
-
-```bash
-pnpm run dev
-```
-
-This command builds the frontend and starts the Wrangler local development environment, supporting:
-
-- Automatic rebuild on frontend code changes
-- Automatic reload on Worker code changes
-- Full Durable Objects and TCP Sockets functionality
-
-After the dev server starts, visit the local address shown in the terminal (usually `http://localhost:8787`) to start debugging.
-
-#### Common Development Commands
-
-| Command                   | Description                                               |
-| ---------                 | -------------                                             |
-| `pnpm run dev`            | Build frontend + start Wrangler dev server                |
-| `pnpm run build:frontend` | Build frontend only (output to `frontend/dist/`)          |
-| `pnpm run typecheck`      | Type-check Worker and frontend TypeScript                 |
-| `pnpm test`               | Run Vitest unit and integration tests                     |
-| `pnpm run test:e2e`       | Run Playwright browser E2E and axe accessibility tests    |
-| `pnpm run verify`         | Run type checks, tests, production build, and browser E2E |
-| `pnpm run deploy:test`    | Build and deploy the isolated test environment            |
-
-#### Submitting Changes
-
-**Do NOT create feature branches.** All changes must be committed directly to the `test` branch to keep the repository clean.
-
-```
-test branch (dev/test)  ──merge──>  main branch (production)
-```
-
-1. Switch to the `test` branch: `git checkout test`
-2. Pull the latest code: `git pull origin test`
-3. Develop and test locally
-4. Commit and push directly: `git push origin test`
-5. After testing passes, the maintainer will merge `test` into `main`
-
-> **Note**: The `main` branch has protection rules that prevent direct pushes. All changes must be committed to the `test` branch first. Do NOT create `feat/xxx`, `fix/xxx` or any other feature branches — commit directly to `test`.
-
-### Tech Stack
-
-| Layer                  | Technology                                         | Description                                                                                                                        |
-| -------                | ------------                                       | -------------                                                                                                                      |
-| **Frontend**           | TypeScript + Vite + xterm.js                       | Web terminal emulator, WebGL hardware acceleration                                                                                 |
-| **i18n**               | Lightweight custom i18n (`frontend/src/i18n`)      | Simplified Chinese / English dual-language UI with automatic browser detection and manual switching                                |
-| **UI Framework**       | Tailwind CSS (local Vite/PostCSS build) + Theme V3 | The app supports built-in theme switching, custom JSON import, and signed-in account sync; editing and export live on GitHub Pages |
-| **File Transfer**      | trzsz.js                                           | Supports trz/tsz commands, drag-and-drop upload, resumable transfers                                                               |
-| **AI Assistant**       | BYOK + OpenAI-compatible API                       | Bring your own API key, supports DeepSeek and other compatible models                                                              |
-| **Backend**            | Cloudflare Workers                                 | Serverless edge computing                                                                                                          |
-| **Session Management** | Durable Objects                                    | SSH session isolation; browser WebSockets use the Hibernation API entry pattern, while active outbound TCP prevents hibernation    |
-| **Data Storage**       | Durable Objects SQLite                             | User data, server configurations                                                                                                   |
-| **Package Manager**    | pnpm (workspace)                                   | Monorepo dependency management                                                                                                     |
+</details>
 
 <a id="contributors"></a>
 
@@ -433,13 +446,45 @@ test branch (dev/test)  ──merge──>  main branch (production)
 Thank you to the following contributors for improving CloudSSH's code, compatibility, and user experience:
 
 | Contributor                                          | Key Contributions                                                                                                                                                           |
-| -------------                                        | -------------------                                                                                                                                                         |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [TanXin (@newbietan)](https://github.com/newbietan)  | Project creator and maintainer; Cloudflare Serverless architecture, SSH/SFTP, AI Agent, security, theming, and engineering infrastructure                                   |
 | [David xu (@xqdoo00o)](https://github.com/xqdoo00o)  | Dropbear compatibility, migration to trzsz file transfer, PTY sizing, and session exit/reconnection improvements                                                            |
 | [vonl1 (@vonl1)](https://github.com/vonl1)           | Terminal selection auto-copy, Vim-compatible right-click paste, masked IPv4/IPv6 display with quick full-address copy, and automatic server OS detection with branded icons |
-| [Leon Xu (@xuthuslei)](https://github.com/xuthuslei) | Fixed encryption-state transitions and packet parsing when `SSH_MSG_NEWKEYS` and the first encrypted packet arrive in the same TCP chunk; fixed the v1.11.0 jump-host authentication-timing regression (#108) |
+| [Leon Xu (@xuthuslei)](https://github.com/xuthuslei) | Provided fixes for coalesced `SSH_MSG_NEWKEYS` packet parsing ([PR #88](https://github.com/newbietan/CloudSSH/pull/88)) and jump-host authentication timing ([PR #109](https://github.com/newbietan/CloudSSH/pull/109)) |
+| [DAVID TB (@tbdavid2019)](https://github.com/tbdavid2019) | Contributed Traditional Chinese (zh-TW) interface and localized dictionary, expanding frontend language switching and theme editor support (#147) |
+| [Zhao Hailong (@GrothKeiran)](https://github.com/GrothKeiran) | Self-hosted fonts and icons for the app and theme editor, icon subsetting scripts and manifest, licenses, and single-HTML build integration ([#188](https://github.com/newbietan/CloudSSH/pull/188)) |
 
-The list and contribution summaries are based on Git history and accepted Pull Requests; one contributor may appear under multiple historical Git author names or email addresses. See [GitHub Contributors](https://github.com/newbietan/CloudSSH/graphs/contributors) for the complete record. Issues and Pull Requests are welcome.
+The list above records users who contributed through Pull Requests, with summaries based on their PRs and the changes actually adopted. One contributor may appear under multiple historical Git author names or email addresses. See [GitHub Contributors](https://github.com/newbietan/CloudSSH/graphs/contributors) for the complete commit record. Issues and Pull Requests are welcome.
+
+### Community Thanks
+
+We also thank everyone who reports problems through Issues, suggests improvements, joins discussions, helps test CloudSSH, and shares feedback. Your support continually improves the project's compatibility, stability, and user experience.
+
+<a id="sponsor"></a>
+
+## Sponsor
+
+If CloudSSH has been helpful to your workflow or projects, consider sponsoring the project on Afdian. Your support helps sustain ongoing maintenance, optimization, and feature development!
+
+- **Afdian**: [https://afdian.com/a/newbietan](https://afdian.com/a/newbietan)
+
+<a href="https://afdian.com/a/newbietan" target="_blank">
+  <img src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.png" alt="Sponsor on Afdian" width="200">
+</a>
+
+<a id="special-thanks"></a>
+
+## Special Thanks
+
+### Open-Source Projects
+
+- [FreeRDP](https://github.com/FreeRDP/FreeRDP) — CloudSSH compiles FreeRDP's SDL client to WebAssembly as the core of its browser-based Windows Remote Desktop client. It handles the RDP protocol, TLS/NLA, and desktop graphics. Thank you to the FreeRDP community for developing and maintaining it.
+
+### Sponsors
+
+Special thanks to those who financially support CloudSSH's ongoing maintenance and development. Your encouragement helps keep the project moving forward!
+
+- <a href="https://github.com/shunia"><img src="https://github.com/shunia.png?size=80" width="40" height="40" alt="shunia" align="middle" /></a> [shunia](https://github.com/shunia) — Thank you for supporting this project through Afdian.
 
 <a id="license"></a>
 
@@ -447,7 +492,7 @@ The list and contribution summaries are based on Git history and accepted Pull R
 
 This project is open-sourced under the [Apache License 2.0](LICENSE).
 
-**Original Author and Attribution Requirement**: CloudSSH was initiated and architected by [TanXin (@newbietan)](https://github.com/newbietan), who continues to maintain the project. Any modified, derivative, or redistributed version based on this project must retain the license, copyright, and attribution notices in [LICENSE](LICENSE) and [NOTICE](NOTICE), and clearly state in its documentation or other accompanying notices: “This project is based on CloudSSH, originally created by TanXin (@newbietan),” together with a link to the original project.
+**Original Author and Attribution Requirement**: CloudSSH was initiated and architected by [TanXin (@newbietan)](https://github.com/newbietan), who continues to maintain the project. Any modified, derivative, or redistributed version based on this project must retain the license, copyright, and attribution notices in [LICENSE](LICENSE) and [NOTICE](NOTICE), and clearly state and credit the original author and original project link.
 
 Commercial use, modification, and redistribution remain governed by the [Apache License 2.0](LICENSE). The attribution requirement above preserves the source and authorship of the original project without restricting other rights granted by the license.
 

@@ -1,5 +1,5 @@
 /// <reference lib="es2022" />
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { blockOptionalThirdPartyAssets } from './helpers';
 
 const servers = Array.from({ length: 10 }, (_, index) => ({
@@ -97,7 +97,7 @@ test('服务器分页在手机、触屏平板和桌面宽度间自动切换', as
   await expect(page.locator('.server-card')).toHaveCount(6);
 
   await page.setViewportSize({ width: 1200, height: 800 });
-  await expect(page.locator('.server-card')).toHaveCount(9);
+  await expect(page.locator('.server-card')).toHaveCount(6);
 });
 
 test.describe('响应式断点边界', () => {
@@ -106,7 +106,7 @@ test.describe('响应式断点边界', () => {
   test('768px 精细指针设备统一使用桌面布局和分页', async ({ page }) => {
     await page.goto('/?lang=zh-CN');
 
-    await expect(page.locator('.server-card')).toHaveCount(9);
+    await expect(page.locator('.server-card')).toHaveCount(6);
     await expect(page.locator('#user-space-header-actions')).toBeVisible();
     await expect(page.locator('#user-space-more-btn')).toBeHidden();
   });
@@ -144,12 +144,14 @@ test('移动端服务器卡片不会被长文本撑宽且表单弹窗在视口�
     .evaluate((panel) => {
       const rect = panel.getBoundingClientRect();
       const input = document.getElementById('server-name')!;
+      const fields = panel.querySelector<HTMLElement>('.server-modal-fields')!;
       return {
         top: Math.round(rect.top),
         bottom: Math.round(rect.bottom),
-        clientHeight: panel.clientHeight,
-        scrollHeight: panel.scrollHeight,
-        overflowY: getComputedStyle(panel).overflowY,
+        clientHeight: fields.clientHeight,
+        scrollHeight: fields.scrollHeight,
+        overflowY: getComputedStyle(fields).overflowY,
+        panelOverflowY: getComputedStyle(panel).overflowY,
         inputFontSize: getComputedStyle(input).fontSize,
       };
     });
@@ -158,7 +160,15 @@ test('移动端服务器卡片不会被长文本撑宽且表单弹窗在视口�
   expect(modalLayout.bottom).toBeLessThanOrEqual(568);
   expect(modalLayout.scrollHeight).toBeGreaterThan(modalLayout.clientHeight);
   expect(modalLayout.overflowY).toBe('auto');
+  expect(modalLayout.panelOverflowY).toBe('hidden');
   expect(modalLayout.inputFontSize).toBe('16px');
+  await page.locator('#server-modal .server-modal-fields').evaluate((fields) => {
+    fields.scrollTop = fields.scrollHeight;
+  });
+  expect(await page.locator('#server-modal .server-modal-fields').evaluate((fields) => fields.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator('#server-region')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#modal-close-btn')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#server-submit-btn')).toBeInViewport({ ratio: 1 });
 
   await page.setViewportSize({ width: 568, height: 320 });
   await expect
@@ -198,4 +208,81 @@ test('移动端 AI 设置弹窗完整位于可视区域内', async ({ page }) =>
   expect(layout.bottom).toBeLessThanOrEqual(568);
   expect(layout.overflowY).toBe('auto');
   expect(layout.inputFontSize).toBe('16px');
+});
+
+test('移动端用户空间提供自定义快捷键入口且桌面端隐藏', async ({ page }) => {
+  await page.goto('/?lang=zh-CN');
+
+  // 1. 移动端视口（375x667）下，点击用户空间更多菜单可看到自定义快捷键入口
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.locator('#user-space-more-btn').click();
+  const mobileShortcutBtn = page.locator('#mobile-shortcuts-config-btn');
+  await expect(mobileShortcutBtn).toBeVisible();
+
+  // 点击打开弹窗
+  await mobileShortcutBtn.click();
+  const modal = page.locator('#mobile-shortcuts-modal');
+  await expect(modal).toBeVisible();
+  await expect(page.locator('#mobile-shortcuts-presets')).toBeVisible();
+
+  // 自定义按键的名称与发送内容输入框均应完整可见，文案为“按键名称”/“发送内容”，小字号 11px，且内容输入框不被挤扁
+  const labelInput = page.locator('#mobile-shortcut-custom-label');
+  const valueInput = page.locator('#mobile-shortcut-custom-value');
+  await expect(labelInput).toBeVisible();
+  await expect(valueInput).toBeVisible();
+  await expect(labelInput).toHaveAttribute('placeholder', '按键名称');
+  await expect(valueInput).toHaveAttribute('placeholder', '发送内容');
+  const labelBox = await labelInput.boundingBox();
+  const valueBox = await valueInput.boundingBox();
+  expect(labelBox?.width).toBeCloseTo(96, 1);
+  expect(valueBox?.width).toBeGreaterThan(80);
+  const labelFontSize = await labelInput.evaluate((el) => getComputedStyle(el).fontSize);
+  const valueFontSize = await valueInput.evaluate((el) => getComputedStyle(el).fontSize);
+  expect(labelFontSize).toBe('11px');
+  expect(valueFontSize).toBe('11px');
+
+  // 关闭弹窗
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(modal).toBeHidden();
+
+  // 2. 切换到桌面端视口（1280x800），该按钮必须被严格隐藏
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(mobileShortcutBtn).toBeHidden();
+});
+
+test('移动快捷键仅在实际修改顺序或内容后允许保存', async ({ page }) => {
+  const shortcuts = [{ id: 'escape', type: 'key', label: 'Esc' }, { id: 'delete', type: 'key', label: 'Del' }];
+  const writes: unknown[] = [];
+  await page.route('**/api/user/mobile-shortcuts', route => {
+    const method = route.request().method();
+    if (method === 'GET') return route.fulfill({ json: { shortcuts } });
+    if (method !== 'PUT') return route.fallback();
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { success: true } });
+  });
+  const loaded = page.waitForResponse(response => response.url().endsWith('/api/user/mobile-shortcuts'));
+  await page.goto('/?lang=zh-CN');
+  await loaded;
+  await page.locator('#user-space-more-btn').click();
+  await page.locator('#mobile-shortcuts-config-btn').click();
+  const modal = page.locator('#mobile-shortcuts-modal');
+  const chips = modal.locator('.mobile-shortcut-active-chip');
+  const moveFirstRight = chips.first().locator('.mobile-shortcut-chip-controls button').nth(1);
+  const save = modal.locator('#mobile-shortcuts-save-btn');
+  await expect(chips).toHaveCount(2);
+  await expect(save).toBeDisabled();
+  await moveFirstRight.click();
+  await expect(save).toBeEnabled();
+  await moveFirstRight.click();
+  await expect(save).toBeDisabled();
+  await modal.locator('#mobile-shortcut-custom-label').fill('Tmp');
+  await expect(save).toBeDisabled();
+  expect(writes).toEqual([]);
+  await moveFirstRight.click();
+  await save.click();
+  await expect(modal).toBeHidden();
+  expect(writes).toEqual([{ shortcuts: [...shortcuts].reverse() }]);
+  await page.locator('#user-space-more-btn').click();
+  await page.locator('#mobile-shortcuts-config-btn').click();
+  await expect(save).toBeDisabled();
 });
