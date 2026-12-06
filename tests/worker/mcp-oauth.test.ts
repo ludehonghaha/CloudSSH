@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Env } from '../../src/types';
+import { wrapForkEntry } from '../../src/worker/fork-entry';
 import { handleMcpGateway } from '../../src/worker/mcp-gateway';
 import { handleMcpOAuthRoute } from '../../src/worker/mcp-oauth';
 
@@ -92,5 +93,40 @@ describe('MCP OAuth facade', () => {
     const body = (await response.json()) as Record<string, unknown>;
     expect(body.jsonrpc).toBe('2.0');
     expect(body.error).toBeTruthy();
+  });
+
+  it('preserves OAuth discovery challenge on invalid Bearer token when MCP_EXECUTION is bound', async () => {
+    const worker = wrapForkEntry({
+      fetch: async () =>
+        Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="CloudSSH MCP"' } }
+        ),
+    });
+    const testEnv = {
+      ...env(),
+      MCP_EXECUTION: {} as DurableObjectNamespace,
+    };
+    const response = await worker.fetch(
+      new Request('https://cloudssh.example.test/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer forged-invalid-token-xyz',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-11-25' },
+        }),
+      }),
+      testEnv,
+      {} as ExecutionContext
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain(
+      'resource_metadata="https://cloudssh.example.test/.well-known/oauth-protected-resource"'
+    );
   });
 });
